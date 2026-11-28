@@ -105,6 +105,7 @@ class _EmptyBookingApi extends BookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async => const [];
 }
 
@@ -156,6 +157,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async => [hotel];
 
   @override
@@ -324,6 +326,7 @@ class _ApartmentFlowApi extends _EmptyBookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async => [apartment];
 
   @override
@@ -355,6 +358,7 @@ class _ManyRoomsBookingApi extends _EmptyBookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async => [hotel];
 
   @override
@@ -553,6 +557,42 @@ void main() {
     expect(hotel.displayAddress, '12 Palm Avenue, Abuja, FCT');
   });
 
+  test('hotel API includes the requested shared hotel in its search', () async {
+    final api = BookingApi(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/public/hotels');
+        expect(request.url.queryParameters['hotel'], 'test-hotel');
+        return http.Response(
+          jsonEncode({
+            'hotels': [
+              {
+                'id': 'hotel-1',
+                'slug': 'test-hotel',
+                'name': 'Test Hotel',
+                'address': '1 Main Road',
+                'city': 'Lagos',
+                'state': 'Lagos',
+                'available_room_count': 0,
+                'lowest_rate': null,
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(api.dispose);
+
+    final hotels = await api.searchHotels(
+      checkIn: '2026-10-22',
+      checkOut: '2026-10-23',
+      hotelSlug: 'test-hotel',
+    );
+
+    expect(hotels.single.slug, 'test-hotel');
+    expect(hotels.single.availableRoomCount, 0);
+  });
+
   test(
     'apartment API sends search filters to the live listings endpoint',
     () async {
@@ -562,6 +602,10 @@ void main() {
           expect(request.url.queryParameters['city'], 'lagos');
           expect(request.url.queryParameters['state'], 'Lagos');
           expect(request.url.queryParameters['price_range'], '50000-100000');
+          expect(
+            request.url.queryParameters['hotel'],
+            'serviced-city-apartment',
+          );
           return http.Response(
             jsonEncode({
               'apartments': [
@@ -590,6 +634,7 @@ void main() {
         city: 'lagos',
         state: 'Lagos',
         priceRange: '50000-100000',
+        hotelSlug: 'serviced-city-apartment',
       );
 
       expect(apartments.single.name, 'Serviced city apartment');
@@ -969,6 +1014,73 @@ void main() {
     expect(find.text('No hotels match this search'), findsOneWidget);
     final layoutException = tester.takeException();
     expect(layoutException, isNull, reason: '$layoutException');
+  });
+
+  testWidgets('hotel cards copy direct share links', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String? hotelLink;
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: _BookingFlowApi(),
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+          copyLinkToClipboard: (link) async => hotelLink = link,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('Share hotel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Share hotel'));
+    await tester.pumpAndSettle();
+
+    final parsedHotelLink = Uri.parse(hotelLink!);
+    expect(parsedHotelLink.path, '/');
+    expect(parsedHotelLink.queryParameters['hotel'], 'labim-hotel');
+    expect(find.text('Hotel link copied. Paste it to share.'), findsOneWidget);
+    expect(find.text('Find your room at Labim Hotel and Suite'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('apartment cards copy direct share links', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String? apartmentLink;
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: _ApartmentFlowApi(),
+          apartmentPreview: true,
+          copyLinkToClipboard: (link) async => apartmentLink = link,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('Share apartment'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Share apartment'));
+    await tester.pumpAndSettle();
+
+    final parsedApartmentLink = Uri.parse(apartmentLink!);
+    expect(parsedApartmentLink.path, '/apartment');
+    expect(
+      parsedApartmentLink.queryParameters['hotel'],
+      'serviced-city-apartment',
+    );
+    expect(
+      find.text('Apartment link copied. Paste it to share.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('guest hotel profile shows a swipeable hotel photo gallery', (

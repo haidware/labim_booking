@@ -3786,7 +3786,10 @@ def public_booking_api_hotels():
     price_range = request.args.get("price_range", "").strip()
     if price_range and price_range_bounds(price_range) is None:
         return jsonify({"error": "Choose a valid room price range."}), 400
+    requested_slug = form_text(request.args.get("hotel", ""))
     hotels = public_hotels()
+    if requested_slug:
+        hotels = [hotel for hotel in hotels if hotel["slug"] == requested_slug]
     hotel_results = []
     for hotel in hotels:
         rooms = available_online_rooms(
@@ -3794,6 +3797,24 @@ def public_booking_api_hotels():
         )
         matching_rooms = filter_rooms_by_price_range(rooms, price_range)
         if not matching_rooms:
+            if not requested_slug:
+                continue
+            hotel_results.append({
+                **hotel,
+                "available_room_count": 0,
+                "lowest_rate": None,
+                "lowest_original_rate": None,
+                "discount_percent": 0,
+                "cover_photo_url": (
+                    public_api_photo_url(hotel["photo_urls"][0])
+                    if hotel.get("photo_urls")
+                    else None
+                ),
+                "photo_urls": [
+                    public_api_photo_url(photo_url)
+                    for photo_url in hotel.get("photo_urls", [])
+                ],
+            })
             continue
         preview_room = matching_rooms[0] if matching_rooms else None
         lowest_room = min(matching_rooms, key=lambda room: room["rate"])
@@ -3835,8 +3856,11 @@ def public_apartment_api_listings():
     except Exception:
         app.logger.exception("Could not load public shortlet listings.")
         return jsonify({"error": "Shortlet listings are temporarily unavailable."}), 503
+    requested_slug = form_text(request.args.get("hotel", ""))
     apartments = []
     for listing in listings:
+        if requested_slug and listing["slug"] != requested_slug:
+            continue
         if state and listing["state"].casefold() != state:
             continue
         if city and city not in listing["city"].casefold():

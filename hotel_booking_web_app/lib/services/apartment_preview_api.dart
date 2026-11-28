@@ -50,6 +50,7 @@ class ApartmentPreviewApi extends BookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async {
     final response = await httpClient.get(
       apiUri('/api/public/apartments', {
@@ -58,6 +59,7 @@ class ApartmentPreviewApi extends BookingApi {
         if (state.isNotEmpty) 'state': state,
         if (city.isNotEmpty) 'city': city,
         if (priceRange.isNotEmpty) 'price_range': priceRange,
+        if (hotelSlug.isNotEmpty) 'hotel': hotelSlug,
       }),
     );
     final data = _decode(response);

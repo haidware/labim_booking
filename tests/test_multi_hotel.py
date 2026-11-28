@@ -326,6 +326,19 @@ class MultiHotelFlowTests(unittest.TestCase):
         )
         self.assertIn("/shortlet-videos/", search.json["apartments"][0]["video_url"])
         slug = search.json["apartments"][0]["slug"]
+        shared_apartment = client.get(
+            "/api/public/apartments",
+            query_string={
+                "check_in": check_in.isoformat(),
+                "check_out": check_out.isoformat(),
+                "hotel": slug,
+            },
+        )
+        self.assertEqual(shared_apartment.status_code, 200)
+        self.assertEqual(
+            [apartment["slug"] for apartment in shared_apartment.json["apartments"]],
+            [slug],
+        )
 
         details = client.get(
             f"/api/public/apartments/{slug}/rooms",
@@ -1408,6 +1421,52 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(saved_subscription["notified_at"])
         send_reception_email.assert_called_once()
+
+    def test_shared_hotel_link_loads_hotel_even_when_no_rooms_are_available(self):
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager, "Shared Hotel", "shared-hotel",
+            "1 Main Road", "Lagos", "Lagos",
+        )
+        self.configure_online_booking(manager, hotel_id, "Shared Suite", 50000)
+        with self.app_module.app.app_context():
+            self.app_module.get_db().execute(
+                """UPDATE rooms SET status = 'unavailable'
+                WHERE hotel_id = ? AND number = '101'""",
+                (hotel_id,),
+            )
+            self.app_module.get_db().commit()
+            hotel_slug = self.app_module.hotel_details(hotel_id)["slug"]
+
+        check_in = date.today() + timedelta(days=1)
+        check_out = check_in + timedelta(days=1)
+        guest = self.app_module.app.test_client()
+        hotel_response = guest.get(
+            "/api/public/hotels",
+            query_string={
+                "check_in": check_in.isoformat(),
+                "check_out": check_out.isoformat(),
+                "hotel": hotel_slug,
+            },
+        )
+        self.assertEqual(hotel_response.status_code, 200)
+        self.assertEqual(len(hotel_response.json["hotels"]), 1)
+        self.assertEqual(hotel_response.json["hotels"][0]["slug"], hotel_slug)
+        self.assertEqual(
+            hotel_response.json["hotels"][0]["available_room_count"], 0
+        )
+        self.assertIsNone(hotel_response.json["hotels"][0]["lowest_rate"])
+
+        hotel_page_response = guest.get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": check_in.isoformat(),
+                "check_out": check_out.isoformat(),
+            },
+        )
+        self.assertEqual(hotel_page_response.status_code, 200)
+        self.assertEqual(hotel_page_response.json["hotel"]["slug"], hotel_slug)
+        self.assertEqual(hotel_page_response.json["rooms"], [])
 
     def test_command_center_hotel_discount_controls_booking_price(self):
         manager = self.app_module.app.test_client()

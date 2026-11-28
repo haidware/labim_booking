@@ -241,6 +241,7 @@ class HotelBookingPage extends StatefulWidget {
     this.isRunningAsInstalledApp,
     this.notificationPermissionState,
     this.existingPushSubscriptionLoader,
+    this.copyLinkToClipboard,
   });
 
   final BookingApi? api;
@@ -253,6 +254,7 @@ class HotelBookingPage extends StatefulWidget {
   final bool Function()? isRunningAsInstalledApp;
   final String Function()? notificationPermissionState;
   final Future<String> Function()? existingPushSubscriptionLoader;
+  final Future<void> Function(String link)? copyLinkToClipboard;
 
   @override
   State<HotelBookingPage> createState() => _HotelBookingPageState();
@@ -342,7 +344,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     if (selectedType == null) return _rooms;
     return _rooms
         .where(
-          (room) => room.type.trim().toLowerCase() == selectedType.toLowerCase(),
+          (room) =>
+              room.type.trim().toLowerCase() == selectedType.toLowerCase(),
         )
         .toList();
   }
@@ -393,9 +396,9 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             )
             .toList();
       });
-      await _loadHotels();
       final requestedHotel = Uri.base.queryParameters['hotel'];
-      if (requestedHotel != null) {
+      await _loadHotels(hotelSlug: requestedHotel ?? '');
+      if (requestedHotel != null && requestedHotel.isNotEmpty) {
         final match = _hotels.where((hotel) => hotel.slug == requestedHotel);
         if (match.isNotEmpty) await _openHotel(match.first);
       }
@@ -421,7 +424,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
-  Future<void> _loadHotels() async {
+  Future<void> _loadHotels({String hotelSlug = ''}) async {
     setState(() {
       _loadingHotels = true;
       _error = null;
@@ -439,6 +442,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         state: _stateFilter,
         city: _cityController.text.trim(),
         priceRange: _priceRange,
+        hotelSlug: hotelSlug,
       );
       if (mounted) setState(() => _hotels = hotels);
     } on BookingApiException catch (error) {
@@ -452,6 +456,45 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       }
     } finally {
       if (mounted) setState(() => _loadingHotels = false);
+    }
+  }
+
+  Future<void> _shareHotel(Hotel hotel) async {
+    final link = Uri.base
+        .replace(
+          path: _isApartmentPreview ? '/apartment' : '/',
+          queryParameters: {'hotel': hotel.slug},
+          fragment: '',
+        )
+        .toString();
+    try {
+      final copyLink = widget.copyLinkToClipboard;
+      if (copyLink == null) {
+        await Clipboard.setData(ClipboardData(text: link));
+      } else {
+        await copyLink(link);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '${_isApartmentPreview ? 'Apartment' : 'Hotel'} link copied. '
+              'Paste it to share.',
+            ),
+          ),
+        );
+    } catch (error, stackTrace) {
+      debugPrint('Copying the property share link failed: $error\n$stackTrace');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Could not copy the link. Please try again.'),
+          ),
+        );
     }
   }
 
@@ -1441,6 +1484,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                             naira: _naira,
                             isApartmentPreview: _isApartmentPreview,
                             onTap: () => _openHotel(hotel),
+                            onShare: () => _shareHotel(hotel),
                           );
                         },
                       );
@@ -2512,12 +2556,14 @@ class _HotelCard extends StatelessWidget {
     required this.naira,
     required this.isApartmentPreview,
     required this.onTap,
+    required this.onShare,
   });
 
   final Hotel hotel;
   final NumberFormat naira;
   final bool isApartmentPreview;
   final VoidCallback onTap;
+  final VoidCallback onShare;
 
   @override
   Widget build(BuildContext context) {
@@ -2531,14 +2577,35 @@ class _HotelCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: _HotelPhotoGallery(
-                hotel: hotel,
-                emptyIcon: Icons.apartment_rounded,
-                label: hotel.state.isEmpty
-                    ? isApartmentPreview
-                          ? 'APARTMENT'
-                          : 'HOTEL'
-                    : hotel.state.toUpperCase(),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _HotelPhotoGallery(
+                    hotel: hotel,
+                    emptyIcon: Icons.apartment_rounded,
+                    label: hotel.state.isEmpty
+                        ? isApartmentPreview
+                              ? 'APARTMENT'
+                              : 'HOTEL'
+                        : hotel.state.toUpperCase(),
+                  ),
+                  Positioned(
+                    top: 10,
+                    right: 10,
+                    child: Material(
+                      color: Colors.white.withValues(alpha: 0.94),
+                      shape: const CircleBorder(),
+                      child: IconButton(
+                        tooltip: isApartmentPreview
+                            ? 'Share apartment'
+                            : 'Share hotel',
+                        onPressed: onShare,
+                        icon: const Icon(Icons.share_rounded),
+                        color: const Color(0xFF17607A),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             Padding(
@@ -3182,8 +3249,7 @@ class _SelectableRoomCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                if (room.discountPercent > 0 &&
-                    room.originalRate != null) ...[
+                if (room.discountPercent > 0 && room.originalRate != null) ...[
                   Wrap(
                     spacing: 8,
                     runSpacing: 4,

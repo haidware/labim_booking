@@ -246,6 +246,7 @@ class BookingApi {
     String state = '',
     String city = '',
     String priceRange = '',
+    String hotelSlug = '',
   }) async {
     final result = await _get('/api/public/hotels', {
       'check_in': checkIn,
@@ -253,6 +254,7 @@ class BookingApi {
       if (state.isNotEmpty) 'state': state,
       if (city.isNotEmpty) 'city': city,
       if (priceRange.isNotEmpty) 'price_range': priceRange,
+      if (hotelSlug.isNotEmpty) 'hotel': hotelSlug,
     });
     return (result['hotels'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
