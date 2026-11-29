@@ -262,6 +262,18 @@ class BookingApi {
         .toList();
   }
 
+  Future<void> recordListingView({
+    required String listingType,
+    required String slug,
+  }) async {
+    final response = await _client.post(
+      _uri('/api/public/listing-views'),
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode({'listing_type': listingType, 'slug': slug}),
+    );
+    _decode(response);
+  }
+
   Future<List<HotelRoom>> loadRooms({
     required String hotelSlug,
     required String checkIn,

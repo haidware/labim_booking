@@ -484,6 +484,69 @@ def shortlet_listings(*, published_only=False):
     return rows
 
 
+def zero_listing_traffic():
+    return {
+        "views_all_time": 0,
+        "visitors_all_time": 0,
+        "views_today": 0,
+        "visitors_today": 0,
+        "views_7_days": 0,
+        "visitors_7_days": 0,
+        "views_30_days": 0,
+        "visitors_30_days": 0,
+    }
+
+
+def command_center_listing_traffic():
+    now = datetime.now(timezone.utc)
+    nigeria_timezone = timezone(timedelta(hours=1))
+    today_start = now.astimezone(nigeria_timezone).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(timezone.utc)
+    seven_day_start = now - timedelta(days=7)
+    thirty_day_start = now - timedelta(days=30)
+    window_starts = (
+        today_start.isoformat(),
+        seven_day_start.isoformat(),
+        thirty_day_start.isoformat(),
+    )
+    if SUPABASE_ENABLED:
+        result = get_supabase_admin().rpc(
+            "get_command_center_listing_traffic",
+            {
+                "p_today_start": window_starts[0],
+                "p_seven_day_start": window_starts[1],
+                "p_thirty_day_start": window_starts[2],
+            },
+        ).execute()
+        return result.data or []
+    metric_query = """SELECT listing_type, {listing_id},
+        COUNT(*) AS views_all_time,
+        COUNT(DISTINCT visitor_hash) AS visitors_all_time,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS views_today,
+        COUNT(DISTINCT CASE WHEN created_at >= ? THEN visitor_hash END)
+            AS visitors_today,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS views_7_days,
+        COUNT(DISTINCT CASE WHEN created_at >= ? THEN visitor_hash END)
+            AS visitors_7_days,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS views_30_days,
+        COUNT(DISTINCT CASE WHEN created_at >= ? THEN visitor_hash END)
+            AS visitors_30_days
+        FROM listing_view_events GROUP BY listing_type{group_by}"""
+    metric_params = (
+        window_starts[0], window_starts[0],
+        window_starts[1], window_starts[1],
+        window_starts[2], window_starts[2],
+    )
+    rows = get_db().execute(
+        metric_query.format(listing_id="listing_id", group_by=", listing_id")
+        + " UNION ALL "
+        + metric_query.format(listing_id="NULL", group_by=""),
+        metric_params + metric_params,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def validate_shortlet_form(form):
     title = form_text(form.get("title"))
     city = form_text(form.get("city"))
@@ -1402,6 +1465,19 @@ def init_db():
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS listing_view_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            listing_type TEXT NOT NULL CHECK (listing_type IN ('hotel', 'apartment')),
+            listing_id TEXT NOT NULL,
+            visitor_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS listing_view_events_listing_created_idx
+            ON listing_view_events (listing_type, listing_id, created_at);
+        CREATE INDEX IF NOT EXISTS listing_view_events_listing_visitor_created_idx
+            ON listing_view_events (
+                listing_type, listing_id, visitor_hash, created_at
+            );
         CREATE TABLE IF NOT EXISTS hotel_subscriptions (
             hotel_id TEXT PRIMARY KEY,
             plan TEXT NOT NULL,
@@ -3777,6 +3853,82 @@ def public_booking_api_config():
     })
 
 
+@app.post("/api/public/listing-views")
+def record_public_listing_view():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A listing type and slug are required."}), 400
+    listing_type = form_text(payload.get("listing_type"))
+    listing_slug = form_text(payload.get("slug"))
+    if listing_type not in {"hotel", "apartment"} or not listing_slug:
+        return jsonify({"error": "A valid listing type and slug are required."}), 400
+
+    try:
+        if listing_type == "hotel":
+            listing = next(
+                (item for item in public_hotels() if item["slug"] == listing_slug),
+                None,
+            )
+        else:
+            listing = next(
+                (
+                    item for item in shortlet_listings(published_only=True)
+                    if item["slug"] == listing_slug
+                ),
+                None,
+            )
+    except Exception:
+        app.logger.exception("Could not validate a public listing view.")
+        return jsonify({"error": "Listing traffic could not be recorded."}), 503
+    if listing is None:
+        return jsonify({"error": "This listing is not currently available."}), 404
+
+    if session.get("user_role"):
+        return jsonify({"recorded": False, "reason": "staff_session"})
+
+    visitor_token = request.cookies.get("naijarooms_visitor", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", visitor_token):
+        visitor_token = secrets.token_hex(32)
+    visitor_hash = hashlib.sha256(visitor_token.encode("ascii")).hexdigest()
+    event = {
+        "listing_type": listing_type,
+        "listing_id": str(listing["id"]),
+        "visitor_hash": visitor_hash,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        if SUPABASE_ENABLED:
+            get_supabase_admin().table("listing_view_events").insert(
+                event
+            ).execute()
+        else:
+            get_db().execute(
+                """INSERT INTO listing_view_events
+                (listing_type, listing_id, visitor_hash, created_at)
+                VALUES (?, ?, ?, ?)""",
+                (
+                    event["listing_type"], event["listing_id"],
+                    event["visitor_hash"], event["created_at"],
+                ),
+            )
+            get_db().commit()
+    except Exception:
+        app.logger.exception("Could not record a public listing view.")
+        return jsonify({"error": "Listing traffic could not be recorded."}), 503
+
+    response = jsonify({"recorded": True})
+    response.set_cookie(
+        "naijarooms_visitor",
+        visitor_token,
+        max_age=365 * 24 * 60 * 60,
+        httponly=True,
+        secure=IS_PRODUCTION,
+        samesite="Lax",
+        path="/",
+    )
+    return response
+
+
 @app.get("/api/public/hotels")
 def public_booking_api_hotels():
     try:
@@ -4644,6 +4796,44 @@ def command_center():
             "hotel_code": f"HOTEL-{int(hotel['hotel_number']):04d}",
             "discount_status": command_center_discount_status(hotel),
         })
+    apartments = []
+    traffic_error = None
+    traffic_totals = {
+        "hotel": zero_listing_traffic(),
+        "apartment": zero_listing_traffic(),
+    }
+    try:
+        apartments = shortlet_listings()
+        traffic_by_listing = {}
+        for row in command_center_listing_traffic():
+            listing_type = row["listing_type"]
+            if row["listing_id"] is None:
+                traffic_totals[listing_type] = {
+                    key: int(row.get(key) or 0)
+                    for key in traffic_totals[listing_type]
+                }
+            else:
+                traffic_by_listing[
+                    (listing_type, str(row["listing_id"]))
+                ] = row
+        for listing_type, listings in (
+            ("hotel", hotels),
+            ("apartment", apartments),
+        ):
+            for listing in listings:
+                listing["traffic"] = {
+                    **zero_listing_traffic(),
+                    **traffic_by_listing.get(
+                        (listing_type, str(listing["id"])), {}
+                    ),
+                }
+    except Exception:
+        app.logger.exception("Could not load listing traffic for Command Center.")
+        traffic_error = (
+            "Traffic analytics are unavailable. Verify that "
+            "supabase_hotel_traffic_migration.sql has been applied to the "
+            "Rooms Supabase project."
+        )
     selected_hotel_id = request.args.get("hotel_id", "").strip()
     selected_hotel = next(
         (hotel for hotel in hotels if hotel["id"] == selected_hotel_id),
@@ -4658,6 +4848,31 @@ def command_center():
             month=reporting_month,
         ),
         hotels=hotels,
+        apartments=apartments,
+        traffic_error=traffic_error,
+        traffic_totals=traffic_totals,
+        traffic_periods=[
+            {
+                "label": "All time",
+                "views": "views_all_time",
+                "visitors": "visitors_all_time",
+            },
+            {
+                "label": "Today",
+                "views": "views_today",
+                "visitors": "visitors_today",
+            },
+            {
+                "label": "7 days",
+                "views": "views_7_days",
+                "visitors": "visitors_7_days",
+            },
+            {
+                "label": "30 days",
+                "views": "views_30_days",
+                "visitors": "visitors_30_days",
+            },
+        ],
         selected_hotel=selected_hotel,
         selected_hotel_id=selected_hotel_id,
         issued_hotel_ids=command_center_hotel_ids(),

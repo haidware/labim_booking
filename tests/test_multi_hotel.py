@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from werkzeug.datastructures import FileStorage
@@ -1467,6 +1467,215 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(hotel_page_response.status_code, 200)
         self.assertEqual(hotel_page_response.json["hotel"]["slug"], hotel_slug)
         self.assertEqual(hotel_page_response.json["rooms"], [])
+
+    def test_command_center_reports_hotel_and_apartment_listing_traffic(self):
+        hotel_id = "traffic-hotel-test-id"
+        second_hotel_id = "traffic-second-hotel-test-id"
+        apartment_id = "traffic-apartment-test-id"
+
+        def cleanup_traffic_fixtures():
+            with self.app_module.app.app_context():
+                db = self.app_module.get_db()
+                db.execute(
+                    """DELETE FROM listing_view_events
+                    WHERE listing_id IN (?, ?, ?)""",
+                    (hotel_id, second_hotel_id, apartment_id),
+                )
+                db.execute(
+                    "DELETE FROM shortlet_listings WHERE id = ?",
+                    (apartment_id,),
+                )
+                db.execute(
+                    "DELETE FROM hotels WHERE id IN (?, ?)",
+                    (hotel_id, second_hotel_id),
+                )
+                db.commit()
+
+        self.addCleanup(cleanup_traffic_fixtures)
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.execute("DELETE FROM listing_view_events")
+            db.execute(
+                """INSERT INTO hotels
+                (id, hotel_number, name, slug, city, state, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                (
+                    hotel_id, 9999999, "Traffic Test Hotel",
+                    "traffic-test-hotel", "Lagos", "Lagos",
+                    self.app_module.now_iso(),
+                ),
+            )
+            db.execute(
+                """INSERT INTO hotels
+                (id, hotel_number, name, slug, city, state, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                (
+                    second_hotel_id, 9999998, "Traffic Second Hotel",
+                    "traffic-second-hotel", "Abuja", "FCT",
+                    self.app_module.now_iso(),
+                ),
+            )
+            db.execute(
+                """INSERT INTO shortlet_listings
+                (id, slug, title, city, state, nightly_rate,
+                manager_whatsapp, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)""",
+                (
+                    apartment_id, "traffic-test-apartment",
+                    "Traffic Test Apartment", "Abuja", "FCT", 50000,
+                    "+2348012345678", self.app_module.now_iso(),
+                    self.app_module.now_iso(),
+                ),
+            )
+            db.commit()
+
+        guest = self.app_module.app.test_client()
+        hotel_view = guest.post(
+            "/api/public/listing-views",
+            json={"listing_type": "hotel", "slug": "traffic-test-hotel"},
+        )
+        self.assertEqual(hotel_view.status_code, 200)
+        self.assertTrue(hotel_view.json["recorded"])
+        visitor_token = hotel_view.headers["Set-Cookie"].split(";", 1)[0].split("=", 1)[1]
+        second_hotel_view = guest.post(
+            "/api/public/listing-views",
+            json={"listing_type": "hotel", "slug": "traffic-test-hotel"},
+        )
+        other_hotel_view = guest.post(
+            "/api/public/listing-views",
+            json={
+                "listing_type": "hotel",
+                "slug": "traffic-second-hotel",
+            },
+        )
+        apartment_view = guest.post(
+            "/api/public/listing-views",
+            json={
+                "listing_type": "apartment",
+                "slug": "traffic-test-apartment",
+            },
+        )
+        self.assertEqual(second_hotel_view.status_code, 200)
+        self.assertEqual(other_hotel_view.status_code, 200)
+        self.assertEqual(apartment_view.status_code, 200)
+
+        with self.app_module.app.app_context():
+            event_rows = self.app_module.get_db().execute(
+                """SELECT listing_type, listing_id, COUNT(*) AS views,
+                COUNT(DISTINCT visitor_hash) AS visitors,
+                MIN(visitor_hash) AS visitor_hash
+                FROM listing_view_events
+                GROUP BY listing_type, listing_id"""
+            ).fetchall()
+        events = {
+            (row["listing_type"], row["listing_id"]): dict(row)
+            for row in event_rows
+        }
+        hotel_event = events[("hotel", hotel_id)]
+        apartment_event = events[("apartment", apartment_id)]
+        self.assertEqual(hotel_event["views"], 2)
+        self.assertEqual(hotel_event["visitors"], 1)
+        self.assertEqual(events[("hotel", second_hotel_id)]["views"], 1)
+        self.assertEqual(apartment_event["views"], 1)
+        self.assertEqual(apartment_event["visitors"], 1)
+        self.assertNotEqual(hotel_event["visitor_hash"], visitor_token)
+
+        staff = self.app_module.app.test_client()
+        with staff.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+        excluded_view = staff.post(
+            "/api/public/listing-views",
+            json={"listing_type": "hotel", "slug": "traffic-test-hotel"},
+        )
+        self.assertEqual(excluded_view.status_code, 200)
+        self.assertFalse(excluded_view.json["recorded"])
+
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+        dashboard = controller.get("/commandcenter")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"Hotel and apartment traffic", dashboard.data)
+        self.assertIn(b"Traffic Test Hotel", dashboard.data)
+        self.assertIn(b"Traffic Test Apartment", dashboard.data)
+        self.assertIn(b"3 / 1", dashboard.data)
+        self.assertIn(b"2 / 1", dashboard.data)
+        self.assertIn(b"1 / 1", dashboard.data)
+
+    def test_listing_traffic_rejects_unavailable_or_invalid_listings(self):
+        guest = self.app_module.app.test_client()
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.execute("DELETE FROM listing_view_events")
+            db.commit()
+        invalid_type = guest.post(
+            "/api/public/listing-views",
+            json={"listing_type": "rental", "slug": "not-a-listing"},
+        )
+        missing_listing = guest.post(
+            "/api/public/listing-views",
+            json={"listing_type": "hotel", "slug": "not-a-listing"},
+        )
+        self.assertEqual(invalid_type.status_code, 400)
+        self.assertEqual(missing_listing.status_code, 404)
+        with self.app_module.app.app_context():
+            event_count = self.app_module.get_db().execute(
+                "SELECT COUNT(*) FROM listing_view_events"
+            ).fetchone()[0]
+        self.assertEqual(event_count, 0)
+
+    def test_listing_traffic_aggregates_each_reporting_window(self):
+        listing_id = "traffic-window-test-id"
+
+        def cleanup_window_events():
+            with self.app_module.app.app_context():
+                db = self.app_module.get_db()
+                db.execute(
+                    "DELETE FROM listing_view_events WHERE listing_id = ?",
+                    (listing_id,),
+                )
+                db.commit()
+
+        self.addCleanup(cleanup_window_events)
+        now = datetime.now(timezone.utc)
+        events = [
+            (now, "a" * 64),
+            (now, "a" * 64),
+            (now - timedelta(days=6), "a" * 64),
+            (now - timedelta(days=8), "b" * 64),
+            (now - timedelta(days=31), "c" * 64),
+        ]
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.execute(
+                "DELETE FROM listing_view_events WHERE listing_id = ?",
+                (listing_id,),
+            )
+            db.executemany(
+                """INSERT INTO listing_view_events
+                (listing_type, listing_id, visitor_hash, created_at)
+                VALUES ('hotel', ?, ?, ?)""",
+                [
+                    (listing_id, visitor_hash, created_at.isoformat())
+                    for created_at, visitor_hash in events
+                ],
+            )
+            db.commit()
+            rows = self.app_module.command_center_listing_traffic()
+
+        listing_stats = next(
+            row for row in rows
+            if row["listing_type"] == "hotel"
+            and row["listing_id"] == listing_id
+        )
+        self.assertEqual(listing_stats["views_all_time"], 5)
+        self.assertEqual(listing_stats["visitors_all_time"], 3)
+        self.assertEqual(listing_stats["views_today"], 2)
+        self.assertEqual(listing_stats["visitors_today"], 1)
+        self.assertEqual(listing_stats["views_7_days"], 3)
+        self.assertEqual(listing_stats["visitors_7_days"], 1)
+        self.assertEqual(listing_stats["views_30_days"], 4)
+        self.assertEqual(listing_stats["visitors_30_days"], 2)
 
     def test_command_center_hotel_discount_controls_booking_price(self):
         manager = self.app_module.app.test_client()

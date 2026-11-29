@@ -90,6 +90,8 @@ class _TestVideoPlayerPlatform extends VideoPlayerPlatform {
 }
 
 class _EmptyBookingApi extends BookingApi {
+  final recordedListingViews = <Map<String, String>>[];
+
   @override
   Future<Map<String, dynamic>> loadConfig() async => {
     'states': ['Lagos'],
@@ -107,6 +109,14 @@ class _EmptyBookingApi extends BookingApi {
     String priceRange = '',
     String hotelSlug = '',
   }) async => const [];
+
+  @override
+  Future<void> recordListingView({
+    required String listingType,
+    required String slug,
+  }) async {
+    recordedListingViews.add({'listing_type': listingType, 'slug': slug});
+  }
 }
 
 class _TenHotelsApi extends _EmptyBookingApi {
@@ -1163,10 +1173,11 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    final api = _BookingFlowApi();
     await tester.pumpWidget(
       HotelBookingApp(
         bookingPage: HotelBookingPage(
-          api: _BookingFlowApi(),
+          api: api,
           installPromptPlatform: () => 'android',
           isRunningAsInstalledApp: () => true,
         ),
@@ -1177,6 +1188,9 @@ void main() {
     await tester.tap(find.text('View rooms'));
     await tester.pumpAndSettle();
 
+    expect(api.recordedListingViews, [
+      {'listing_type': 'hotel', 'slug': 'labim-hotel'},
+    ]);
     expect(
       find.text('Find your room at Labim Hotel and Suite'),
       findsOneWidget,
@@ -1186,6 +1200,31 @@ void main() {
     await tester.drag(gallery, const Offset(-260, 0));
     await tester.pumpAndSettle();
     expect(find.text('2 / 2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('opening an apartment profile records apartment traffic', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _ApartmentFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(api: api, apartmentPreview: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('View apartment'));
+    await tester.tap(find.text('View apartment'));
+    await tester.pumpAndSettle();
+
+    expect(api.recordedListingViews, [
+      {'listing_type': 'apartment', 'slug': 'serviced-city-apartment'},
+    ]);
     expect(tester.takeException(), isNull);
   });
 

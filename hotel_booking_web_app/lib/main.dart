@@ -521,6 +521,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   }
 
   Future<void> _openHotel(Hotel hotel) async {
+    unawaited(_recordListingView(hotel));
     setState(() {
       _selectedHotel = hotel;
       _selectedRoom = null;
@@ -552,6 +553,17 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       }
     } finally {
       if (mounted) setState(() => _loadingRooms = false);
+    }
+  }
+
+  Future<void> _recordListingView(Hotel hotel) async {
+    try {
+      await _api.recordListingView(
+        listingType: _isApartmentPreview ? 'apartment' : 'hotel',
+        slug: hotel.slug,
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Recording a listing view failed: $error\n$stackTrace');
     }
   }
 
