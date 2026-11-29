@@ -19,7 +19,7 @@ class ListingPagination extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pageCount = (totalItems / itemsPerPage).ceil();
-    if (pageCount <= 1) return const SizedBox.shrink();
+    if (totalItems <= 0) return const SizedBox.shrink();
     final firstItem = currentPage * itemsPerPage + 1;
     final lastItem = (firstItem + itemsPerPage - 1).clamp(0, totalItems);
 

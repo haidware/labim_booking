@@ -110,9 +110,10 @@ class _EmptyBookingApi extends BookingApi {
 }
 
 class _TenHotelsApi extends _EmptyBookingApi {
-  _TenHotelsApi({required this.apartment});
+  _TenHotelsApi({required this.apartment, this.count = 10});
 
   final bool apartment;
+  final int count;
 
   @override
   Future<List<Hotel>> searchHotels({
@@ -123,7 +124,7 @@ class _TenHotelsApi extends _EmptyBookingApi {
     String priceRange = '',
     String hotelSlug = '',
   }) async => List.generate(
-    10,
+    count,
     (index) => Hotel(
       id: '${apartment ? 'apartment' : 'hotel'}-${index + 1}',
       slug: '${apartment ? 'apartment' : 'hotel'}-${index + 1}',
@@ -732,6 +733,15 @@ void main() {
 
   testWidgets('apartment listings paginate five at a time', (tester) async {
     await _verifyCatalogPagination(tester, apartment: true);
+  });
+
+  testWidgets('single-page hotel and apartment results show pagination', (
+    tester,
+  ) async {
+    await _verifySinglePageCatalog(tester, apartment: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await _verifySinglePageCatalog(tester, apartment: true);
   });
 
   testWidgets('rental preview provides tabs back to hotels', (tester) async {
@@ -1698,4 +1708,41 @@ Future<void> _verifyCatalogPagination(
   await tester.pumpAndSettle();
   expect(find.text('Showing 6–10 of 10 $itemLabel'), findsOneWidget);
   expect(tester.takeException(), isNull);
+}
+
+Future<void> _verifySinglePageCatalog(
+  WidgetTester tester, {
+  required bool apartment,
+}) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  final itemType = apartment ? 'Apartment' : 'Hotel';
+  final itemLabel = apartment ? 'apartments' : 'hotels';
+  await tester.pumpWidget(
+    HotelBookingApp(
+      bookingPage: HotelBookingPage(
+        api: _TenHotelsApi(apartment: apartment, count: 4),
+        apartmentPreview: apartment,
+        installPromptDismissed: () => true,
+        installPromptPlatform: () => 'android',
+        isRunningAsInstalledApp: () => true,
+        notificationPermissionState: () => 'unsupported',
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+
+  await tester.scrollUntilVisible(
+    find.text('Showing 1–4 of 4 $itemLabel'),
+    500,
+    scrollable: find.byType(Scrollable).first,
+  );
+  expect(find.text('Showing 1–4 of 4 $itemLabel'), findsOneWidget);
+  expect(find.text('1'), findsOneWidget);
+  expect(find.byTooltip('Previous page'), findsOneWidget);
+  expect(find.byTooltip('Next page'), findsOneWidget);
+  expect(tester.takeException(), isNull, reason: '$itemType results');
 }
