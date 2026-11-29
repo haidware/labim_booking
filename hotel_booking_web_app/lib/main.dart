@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import 'listing_pagination.dart';
 import 'property_category_preview_page.dart';
 import 'rental_preview_page.dart';
 import 'rooms_category_tabs.dart';
@@ -300,9 +301,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   bool _paymentHandoffOpened = false;
   bool _bookingApproved = false;
   bool _checkingBookingStatus = false;
+  int _hotelPage = 0;
   int _roomPage = 0;
   String? _selectedRoomType;
   static const _roomsPerPage = 5;
+  static const _hotelsPerPage = ListingPagination.itemsPerPage;
+  final _hotelResultsKey = GlobalKey();
   String _pushPublicKey = '';
   String? _pendingPushSubscription;
   String? _paymentWhatsappUrl;
@@ -428,6 +432,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     setState(() {
       _loadingHotels = true;
       _error = null;
+      _hotelPage = 0;
       _selectedHotel = null;
       _selectedRoom = null;
       _roomPage = 0;
@@ -457,6 +462,23 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     } finally {
       if (mounted) setState(() => _loadingHotels = false);
     }
+  }
+
+  void _changeHotelPage(int page) {
+    if (page == _hotelPage) return;
+    setState(() => _hotelPage = page);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final resultsContext = _hotelResultsKey.currentContext;
+      if (resultsContext == null) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          resultsContext,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
   }
 
   Future<void> _shareHotel(Hotel hotel) async {
@@ -1410,6 +1432,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   }
 
   Widget _buildHotelsPage() {
+    final firstHotelIndex = _hotelPage * _hotelsPerPage;
+    final pageHotels = _hotels
+        .skip(firstHotelIndex)
+        .take(_hotelsPerPage)
+        .toList();
+
     return SingleChildScrollView(
       key: ValueKey(_propertyPlural),
       child: Center(
@@ -1429,6 +1457,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 _buildSearchPanel(),
                 const SizedBox(height: 28),
                 Row(
+                  key: _hotelResultsKey,
                   children: [
                     Expanded(
                       child: Text(
@@ -1470,7 +1499,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                       return GridView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _hotels.length,
+                        itemCount: pageHotels.length,
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: columns,
                           crossAxisSpacing: 18,
@@ -1478,7 +1507,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                           childAspectRatio: columns == 1 ? 0.88 : 0.78,
                         ),
                         itemBuilder: (context, index) {
-                          final hotel = _hotels[index];
+                          final hotel = pageHotels[index];
                           return _HotelCard(
                             hotel: hotel,
                             naira: _naira,
@@ -1489,6 +1518,13 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                         },
                       );
                     },
+                  ),
+                if (!_loadingHotels && _hotels.isNotEmpty)
+                  ListingPagination(
+                    totalItems: _hotels.length,
+                    currentPage: _hotelPage,
+                    itemLabel: _propertyPlural,
+                    onPageChanged: _changeHotelPage,
                   ),
                 const SizedBox(height: 38),
                 _TrustFooter(isApartmentPreview: _isApartmentPreview),

@@ -109,6 +109,35 @@ class _EmptyBookingApi extends BookingApi {
   }) async => const [];
 }
 
+class _TenHotelsApi extends _EmptyBookingApi {
+  _TenHotelsApi({required this.apartment});
+
+  final bool apartment;
+
+  @override
+  Future<List<Hotel>> searchHotels({
+    required String checkIn,
+    required String checkOut,
+    String state = '',
+    String city = '',
+    String priceRange = '',
+    String hotelSlug = '',
+  }) async => List.generate(
+    10,
+    (index) => Hotel(
+      id: '${apartment ? 'apartment' : 'hotel'}-${index + 1}',
+      slug: '${apartment ? 'apartment' : 'hotel'}-${index + 1}',
+      name: '${apartment ? 'Apartment' : 'Hotel'} listing ${index + 1}',
+      address: 'Test Street ${index + 1}',
+      city: 'Lagos',
+      state: 'Lagos',
+      availableRoomCount: 1,
+      lowestRate: 25000,
+      coverPhotoUrl: null,
+    ),
+  );
+}
+
 class _BookingFlowApi extends _EmptyBookingApi {
   String? savedPushToken;
   String? savedPushSubscription;
@@ -695,6 +724,14 @@ void main() {
     expect(find.text('Land/Properties'), findsOneWidget);
     expect(find.text('Live hotels'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hotel listings paginate five at a time', (tester) async {
+    await _verifyCatalogPagination(tester, apartment: false);
+  });
+
+  testWidgets('apartment listings paginate five at a time', (tester) async {
+    await _verifyCatalogPagination(tester, apartment: true);
   });
 
   testWidgets('rental preview provides tabs back to hotels', (tester) async {
@@ -1607,4 +1644,58 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+Future<void> _verifyCatalogPagination(
+  WidgetTester tester, {
+  required bool apartment,
+}) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  final itemType = apartment ? 'Apartment' : 'Hotel';
+  final itemLabel = apartment ? 'apartments' : 'hotels';
+  await tester.pumpWidget(
+    HotelBookingApp(
+      bookingPage: HotelBookingPage(
+        api: _TenHotelsApi(apartment: apartment),
+        apartmentPreview: apartment,
+        installPromptDismissed: () => true,
+        installPromptPlatform: () => 'android',
+        isRunningAsInstalledApp: () => true,
+        notificationPermissionState: () => 'unsupported',
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+
+  final scrollable = find.byType(Scrollable).first;
+  await tester.scrollUntilVisible(
+    find.byTooltip('Next page'),
+    500,
+    scrollable: scrollable,
+  );
+  await tester.ensureVisible(find.byTooltip('Next page'));
+  await tester.pumpAndSettle();
+  expect(find.text('Showing 1–5 of 10 $itemLabel'), findsOneWidget);
+  expect(find.text('$itemType listing 6'), findsNothing);
+
+  await tester.tap(find.byTooltip('Next page'));
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(find.text('$itemType listing 6'));
+  await tester.pumpAndSettle();
+  expect(find.text('$itemType listing 6'), findsOneWidget);
+  expect(find.text('$itemType listing 1'), findsNothing);
+
+  await tester.scrollUntilVisible(
+    find.byTooltip('Next page'),
+    500,
+    scrollable: scrollable,
+  );
+  await tester.ensureVisible(find.byTooltip('Next page'));
+  await tester.pumpAndSettle();
+  expect(find.text('Showing 6–10 of 10 $itemLabel'), findsOneWidget);
+  expect(tester.takeException(), isNull);
 }
