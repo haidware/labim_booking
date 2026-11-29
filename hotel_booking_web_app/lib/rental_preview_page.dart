@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'listing_pagination.dart';
 import 'rooms_category_tabs.dart';
 
-class RentalPreviewPage extends StatelessWidget {
+class RentalPreviewPage extends StatefulWidget {
   const RentalPreviewPage({super.key});
 
   static const _navy = Color(0xFF173651);
@@ -11,6 +12,15 @@ class RentalPreviewPage extends StatelessWidget {
   static const _gold = Color(0xFFE9B45F);
   static const _muted = Color(0xFF6B7B87);
   static const _line = Color(0xFFE3E9EE);
+
+  @override
+  State<RentalPreviewPage> createState() => _RentalPreviewPageState();
+}
+
+class _RentalPreviewPageState extends State<RentalPreviewPage> {
+  static const _navy = Color(0xFF173651);
+  static const _blue = Color(0xFF285F8A);
+  static const _muted = Color(0xFF6B7B87);
   static const _background = Color(0xFFF6F8FA);
   static final _naira = NumberFormat.currency(
     locale: 'en_NG',
@@ -52,7 +62,65 @@ class RentalPreviewPage extends StatelessWidget {
       description:
           'A sample one-bedroom flat close to local shops and public transport.',
     ),
+    _RentalListing(
+      title: 'Family 4-bedroom duplex',
+      location: 'Apo, Abuja',
+      rent: 6500000,
+      bedrooms: 4,
+      bathrooms: 4,
+      imageUrl:
+          'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=85',
+      description:
+          'A sample spacious duplex with a fitted kitchen and secure parking.',
+    ),
+    _RentalListing(
+      title: 'Comfortable 2-bedroom home',
+      location: 'Ikeja, Lagos',
+      rent: 3200000,
+      bedrooms: 2,
+      bathrooms: 2,
+      imageUrl:
+          'https://images.unsplash.com/photo-1600607687920-4e2a09cf159d?auto=format&fit=crop&w=1200&q=85',
+      description:
+          'A sample home near local shops with a bright living and dining area.',
+    ),
+    _RentalListing(
+      title: 'Newly built 3-bedroom bungalow',
+      location: 'Oluyole, Ibadan',
+      rent: 2100000,
+      bedrooms: 3,
+      bathrooms: 3,
+      imageUrl:
+          'https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1200&q=85',
+      description:
+          'A sample bungalow with a private compound and family-sized rooms.',
+    ),
   ];
+
+  static const _listingsPerPage = ListingPagination.itemsPerPage;
+  final _scrollController = ScrollController();
+  int _currentPage = 0;
+
+  List<_RentalListing> get _currentListings {
+    final start = _currentPage * _listingsPerPage;
+    final end = (start + _listingsPerPage).clamp(0, _listings.length);
+    return _listings.sublist(start, end);
+  }
+
+  void _changePage(int page) {
+    setState(() => _currentPage = page);
+    _scrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Future<void> _showInspectionFlow(
     BuildContext context,
@@ -152,7 +220,9 @@ class RentalPreviewPage extends StatelessWidget {
                     : constraints.maxWidth >= 650
                     ? 2
                     : 1;
+                final pageListings = _currentListings;
                 return ListView(
+                  controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(18, 28, 18, 40),
                   children: [
                     Center(
@@ -184,7 +254,7 @@ class RentalPreviewPage extends StatelessWidget {
                             GridView.builder(
                               shrinkWrap: true,
                               physics: const NeverScrollableScrollPhysics(),
-                              itemCount: _listings.length,
+                              itemCount: pageListings.length,
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: columns,
@@ -193,13 +263,21 @@ class RentalPreviewPage extends StatelessWidget {
                                     mainAxisExtent: 490,
                                   ),
                               itemBuilder: (context, index) => _RentalCard(
-                                listing: _listings[index],
-                                rentLabel: _naira.format(_listings[index].rent),
+                                listing: pageListings[index],
+                                rentLabel: _naira.format(
+                                  pageListings[index].rent,
+                                ),
                                 onInspect: () => _showInspectionFlow(
                                   context,
-                                  _listings[index],
+                                  pageListings[index],
                                 ),
                               ),
+                            ),
+                            ListingPagination(
+                              totalItems: _listings.length,
+                              currentPage: _currentPage,
+                              itemLabel: 'listings',
+                              onPageChanged: _changePage,
                             ),
                             const SizedBox(height: 24),
                             const Text(

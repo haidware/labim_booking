@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'listing_pagination.dart';
 import 'rooms_category_tabs.dart';
 
 class LandPropertiesPreviewPage extends StatelessWidget {
@@ -9,7 +10,7 @@ class LandPropertiesPreviewPage extends StatelessWidget {
 
   static const _listings = [
     _PreviewListing(
-      title: 'Residential plot',
+      title: 'Suburban housing plot',
       location: 'Kuje, Abuja',
       price: 15000000,
       priceSuffix: 'for sale',
@@ -32,6 +33,31 @@ class LandPropertiesPreviewPage extends StatelessWidget {
       description: 'Sample farmland available for purchase.',
       icon: Icons.grass_rounded,
     ),
+    _PreviewListing(
+      title: 'Residential plot',
+      location: 'Mowe, Ogun',
+      price: 8500000,
+      priceSuffix: 'for sale',
+      description: 'Sample residential plot in a growing neighborhood.',
+      icon: Icons.home_work_rounded,
+    ),
+    _PreviewListing(
+      title: 'Warehouse space',
+      location: 'Ikeja, Lagos',
+      price: 3500000,
+      priceSuffix: 'per year',
+      description: 'Sample commercial property with road access.',
+      icon: Icons.warehouse_rounded,
+    ),
+    _PreviewListing(
+      title: 'Mixed-use property',
+      location: 'Gwarinpa, Abuja',
+      price: 22000000,
+      priceSuffix: 'for sale',
+      description:
+          'Sample property suitable for residential or commercial use.',
+      icon: Icons.apartment_rounded,
+    ),
   ];
 
   @override
@@ -44,7 +70,7 @@ class LandPropertiesPreviewPage extends StatelessWidget {
   );
 }
 
-class _PropertyCategoryPreviewPage extends StatelessWidget {
+class _PropertyCategoryPreviewPage extends StatefulWidget {
   const _PropertyCategoryPreviewPage({
     required this.activeTab,
     required this.title,
@@ -59,14 +85,45 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
   final List<_PreviewListing> listings;
   final String priceLabel;
 
+  @override
+  State<_PropertyCategoryPreviewPage> createState() =>
+      _PropertyCategoryPreviewPageState();
+}
+
+class _PropertyCategoryPreviewPageState
+    extends State<_PropertyCategoryPreviewPage> {
   static const _navy = Color(0xFF173651);
   static const _muted = Color(0xFF6B7B87);
   static const _background = Color(0xFFF6F8FA);
+  static const _listingsPerPage = ListingPagination.itemsPerPage;
   static final _naira = NumberFormat.currency(
     locale: 'en_NG',
     symbol: '₦',
     decimalDigits: 0,
   );
+  final _scrollController = ScrollController();
+  int _currentPage = 0;
+
+  List<_PreviewListing> get _currentListings {
+    final start = _currentPage * _listingsPerPage;
+    final end = (start + _listingsPerPage).clamp(0, widget.listings.length);
+    return widget.listings.sublist(start, end);
+  }
+
+  void _changePage(int page) {
+    setState(() => _currentPage = page);
+    _scrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Future<void> _goBack(BuildContext context) async {
     final navigator = Navigator.of(context);
@@ -90,6 +147,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pageListings = _currentListings;
     return Scaffold(
       backgroundColor: _background,
       appBar: AppBar(
@@ -107,7 +165,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
       ),
       body: Column(
         children: [
-          RoomsCategoryTabs(activeTab: activeTab),
+          RoomsCategoryTabs(activeTab: widget.activeTab),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -117,6 +175,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
                     ? 2
                     : 1;
                 return ListView(
+                  controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(18, 26, 18, 40),
                   children: [
                     Center(
@@ -128,7 +187,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
                             const _PreviewNotice(),
                             const SizedBox(height: 24),
                             Text(
-                              title,
+                              widget.title,
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.headlineLarge
                                   ?.copyWith(
@@ -140,7 +199,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              subtitle,
+                              widget.subtitle,
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: _muted,
@@ -151,7 +210,7 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
                             GridView.builder(
                               shrinkWrap: true,
                               physics: const NeverScrollableScrollPhysics(),
-                              itemCount: listings.length,
+                              itemCount: pageListings.length,
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: columns,
@@ -160,12 +219,18 @@ class _PropertyCategoryPreviewPage extends StatelessWidget {
                                     mainAxisExtent: 310,
                                   ),
                               itemBuilder: (context, index) => _ListingCard(
-                                listing: listings[index],
-                                priceLabel: priceLabel,
+                                listing: pageListings[index],
+                                priceLabel: widget.priceLabel,
                                 formattedPrice: _naira.format(
-                                  listings[index].price,
+                                  pageListings[index].price,
                                 ),
                               ),
+                            ),
+                            ListingPagination(
+                              totalItems: widget.listings.length,
+                              currentPage: _currentPage,
+                              itemLabel: 'listings',
+                              onPageChanged: _changePage,
                             ),
                             const SizedBox(height: 20),
                             const Text(

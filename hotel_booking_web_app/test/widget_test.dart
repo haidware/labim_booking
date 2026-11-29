@@ -710,6 +710,19 @@ void main() {
     expect(find.text('Apartment'), findsOneWidget);
     expect(find.text('Homes'), findsOneWidget);
     expect(find.text('Land/Properties'), findsOneWidget);
+    expect(find.text('Preview inspection'), findsNWidgets(5));
+    expect(find.textContaining('Showing 1–5 of 6 listings'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Newly built 3-bedroom bungalow'), findsOneWidget);
+    expect(find.text('Bright 2-bedroom terrace'), findsNothing);
+    expect(find.textContaining('Showing 6–6 of 6 listings'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -842,9 +855,21 @@ void main() {
     expect(find.text('Land and properties'), findsOneWidget);
     expect(find.text('Residential plot'), findsOneWidget);
     expect(find.text('Commercial land'), findsOneWidget);
+    expect(find.textContaining('Showing 1–5 of 6 listings'), findsOneWidget);
     expect(find.textContaining('for sale'), findsWidgets);
-    expect(find.textContaining('per year'), findsOneWidget);
+    expect(find.textContaining('per year'), findsWidgets);
     expect(find.byTooltip('Back to NaijaRooms home'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mixed-use property'), findsOneWidget);
+    expect(find.text('Residential plot'), findsNothing);
+    expect(find.textContaining('Showing 6–6 of 6 listings'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -940,7 +965,7 @@ void main() {
       find.textContaining('MOCKUP — sample listings only'),
       findsOneWidget,
     );
-    expect(find.text('Preview inspection'), findsNWidgets(3));
+    expect(find.text('Preview inspection'), findsNWidgets(5));
     expect(find.text('no payment was collected'), findsNothing);
 
     await tester.scrollUntilVisible(
