@@ -2639,7 +2639,7 @@ class _HotelCard extends StatelessWidget {
                   ),
                   Positioned(
                     top: 10,
-                    right: 10,
+                    left: 10,
                     child: Material(
                       color: Colors.white.withValues(alpha: 0.94),
                       shape: const CircleBorder(),

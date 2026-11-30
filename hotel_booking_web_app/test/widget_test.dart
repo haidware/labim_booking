@@ -1119,6 +1119,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('Share hotel'));
     await tester.pumpAndSettle();
+    final shareButton = tester.getRect(find.byTooltip('Share hotel'));
+    final imageCount = tester.getRect(find.text('1 / 2').first);
+    expect(shareButton.left, lessThan(imageCount.left));
+    expect(shareButton.right, lessThan(imageCount.left));
     await tester.tap(find.byTooltip('Share hotel'));
     await tester.pumpAndSettle();
 
