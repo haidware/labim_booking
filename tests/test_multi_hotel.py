@@ -2072,6 +2072,34 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn("Paystack payment confirmed", message)
         self.assertIn("Paystack Guest", message)
 
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+            current_session["username"] = "Haidware Controller"
+            current_session["controller_csrf_token"] = "remit-token"
+        remittance_url = f"/commandcenter/hotel-payments/{payment['reference']}/remit"
+        pending_dashboard = controller.get(
+            "/commandcenter/payments",
+            query_string={"payout_hotel_id": hotel_id},
+        )
+        self.assertEqual(pending_dashboard.status_code, 200)
+        self.assertIn(b"Awaiting booking approval", pending_dashboard.data)
+        not_approved = controller.post(
+            remittance_url,
+            data={
+                "csrf_token": "remit-token",
+                "payout_hotel_id": hotel_id,
+            },
+        )
+        self.assertEqual(not_approved.status_code, 302)
+        with self.app_module.app.app_context():
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status FROM hotel_booking_payments
+                WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()["payout_status"]
+            self.assertEqual(payout_state, "awaiting_approval")
+
         approved = reception.post(
             f"/online-bookings/{booking['reference']}/confirm"
         )
@@ -2092,11 +2120,6 @@ class MultiHotelFlowTests(unittest.TestCase):
             self.assertEqual(payments[0]["amount"], 128000)
             self.assertEqual(payout_state, "awaiting_remittance")
 
-        controller = self.app_module.app.test_client()
-        with controller.session_transaction() as current_session:
-            current_session["user_role"] = "controller"
-            current_session["username"] = "Haidware Controller"
-            current_session["controller_csrf_token"] = "remit-token"
         dashboard = controller.get("/commandcenter/payments")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Paystack Approval Hotel", dashboard.data)
@@ -2110,7 +2133,7 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b"Paystack Suite Bank", selected_dashboard.data)
         self.assertIn(b"12345678", selected_dashboard.data)
         self.assertIn(b"+2348012345678", selected_dashboard.data)
-        remittance_url = f"/commandcenter/hotel-payments/{payment['reference']}/remit"
+        self.assertIn(b"Confirm payment sent &amp; open WhatsApp", selected_dashboard.data)
         remittance = controller.post(
             remittance_url,
             data={"csrf_token": "remit-token"},

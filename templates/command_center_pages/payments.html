@@ -2,7 +2,7 @@
   <div class="panel-heading">
     <div>
       <strong>Paystack hotel payments and remittances</strong>
-      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. After Reception approves a booking, manually transfer that payment to the selected hotel, then open the prefilled WhatsApp confirmation.</small>
+      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. After Reception approves a booking and you transfer the funds, click <strong>Confirm payment sent</strong> to record the remittance and open a prefilled WhatsApp message. Review it and tap Send; WhatsApp messages are never sent automatically.</small>
     </div>
   </div>
   <form method="get" action="{{ url_for('command_center_payments') }}">
@@ -38,7 +38,7 @@
   {% endif %}
   {% if booking_payments %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Paid at</th><th>Hotel</th><th>Booking</th><th>Guest</th><th>Amount</th><th>Paystack reference</th><th>Status</th><th>Remittance</th></tr></thead>
+    <thead><tr><th>Paid at</th><th>Hotel</th><th>Booking</th><th>Guest</th><th>Amount</th><th>Paystack reference</th><th>Status</th><th>Hotel actions</th></tr></thead>
     <tbody>{% for payment in booking_payments %}
     <tr>
       <td>{{ payment.paid_at or payment.created_at }}</td>
@@ -57,24 +57,26 @@
         {% endif %}
       </td>
       <td>
-        {% if payment.payout_status == 'remitted' %}
-        Remitted {{ payment.remitted_at }}
-        {% elif payment.status == 'refund_required' %}
+        {% if payment.status == 'refund_required' %}
         Review refund
         {% elif not selected_payout_hotel_id %}
         <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, hotel_id=selected_hotel_id or None, month=reporting_month) }}">Select hotel</a>
-        {% elif payment.approved %}
-        {% if not payout_details_complete %}
-        Hotel payout details incomplete
+        {% elif payment.payout_status == 'remitted' %}
+        <small>Remitted {{ payment.remitted_at }}</small>
         {% else %}
-        <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('Confirm this payment has already been manually transferred to the selected hotel account?');">
+        {% if payment.approved %}
+        {% if not payout_details_complete %}
+        <small>Hotel payout details incomplete</small>
+        {% else %}
+        <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('This records the payment as remitted and opens WhatsApp. Confirm you have already transferred the funds to the selected hotel account?');">
           <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
           <input type="hidden" name="payout_hotel_id" value="{{ selected_payout_hotel_id }}">
-          <button class="primary-button" type="submit">I transferred it — message hotel</button>
+          <button class="primary-button" type="submit">Confirm payment sent &amp; open WhatsApp</button>
         </form>
         {% endif %}
         {% else %}
-        Awaiting booking approval
+        <small>Awaiting booking approval</small>
+        {% endif %}
         {% endif %}
       </td>
     </tr>
