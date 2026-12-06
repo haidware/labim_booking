@@ -1403,6 +1403,8 @@ class MultiHotelFlowTests(unittest.TestCase):
                 status_receipt_url.path + "?" + status_receipt_url.query
             )
             self.assertEqual(status_receipt.status_code, 200)
+            self.assertIn(b"data:image/svg+xml;base64,", status_receipt.data)
+            self.assertIn(b"Print / Save as PDF", status_receipt.data)
             notification = json.loads(send_push.call_args.kwargs["data"])
             self.assertEqual(notification["title"], "Booking approved")
             self.assertIn(booking_result["reference"], notification["body"])
@@ -1443,6 +1445,59 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(saved_subscription["notified_at"])
         send_reception_email.assert_called_once()
+
+    def test_booking_receipt_page_loads_supabase_details_and_qr(self):
+        reservation_query = Mock()
+        hotel_query = Mock()
+        room_query = Mock()
+        for query in (reservation_query, hotel_query, room_query):
+            query.select.return_value = query
+            query.eq.return_value = query
+            query.limit.return_value = query
+        reservation_query.execute.return_value.data = [{
+            "id": "booking-123",
+            "hotel_id": "hotel-123",
+            "guest_name": "Receipt Guest",
+            "room_number": "101",
+            "check_in": "2026-12-10",
+            "check_out": "2026-12-11",
+            "amount": 128000,
+            "amount_paid": 128000,
+            "payment_method": "Paystack",
+            "payment_status": "paid",
+            "status": "booked",
+        }]
+        hotel_query.execute.return_value.data = [{"name": "Receipt Hotel"}]
+        room_query.execute.return_value.data = [{"name": "Receipt Suite"}]
+        client = Mock()
+        client.table.side_effect = lambda table_name: {
+            "reservations": reservation_query,
+            "hotels": hotel_query,
+            "rooms": room_query,
+        }[table_name]
+        token = self.app_module.URLSafeTimedSerializer(
+            self.app_module.app.config["SECRET_KEY"],
+            salt="public-booking-receipt",
+        ).dumps({
+            "reservation_id": "booking-123",
+            "hotel_id": "hotel-123",
+        })
+        with (
+            patch.object(self.app_module, "SUPABASE_ENABLED", True),
+            patch.object(
+                self.app_module, "get_supabase_admin", return_value=client
+            ),
+        ):
+            response = self.app_module.app.test_client().get(
+                "/booking/receipt",
+                query_string={"token": token},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Receipt Guest", response.data)
+        self.assertIn(b"data:image/svg+xml;base64,", response.data)
+        self.assertIn(b"Print / Save as PDF", response.data)
+        reservation_query.eq.assert_any_call("payment_status", "paid")
 
     def test_shared_hotel_link_loads_hotel_even_when_no_rooms_are_available(self):
         manager = self.app_module.app.test_client()
@@ -2152,7 +2207,27 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b"12345678", selected_dashboard.data)
         self.assertIn(b"+2348012345678", selected_dashboard.data)
         self.assertIn(b"Send payment confirmation", selected_dashboard.data)
+        self.assertIn(b"Send receipt to guest", selected_dashboard.data)
+        self.assertIn(b"wa.me/2348000000000", selected_dashboard.data)
         self.assertIn(b"Confirm payment sent &amp; open WhatsApp", selected_dashboard.data)
+        with self.app_module.app.test_request_context():
+            booking_details = self.app_module.online_booking_handoff_details(
+                booking["reference"], hotel_id
+            )
+            booking_details["amount_paid"] = int(booking_details["amount"])
+            receipt_url = self.app_module.public_booking_receipt_url(
+                booking["reference"], hotel_id
+            )
+            guest_receipt_url = (
+                self.app_module.controller_guest_receipt_whatsapp_url(
+                    booking_details, receipt_url
+                )
+            )
+        guest_receipt_message = parse_qs(
+            urlparse(guest_receipt_url).query
+        )["text"][0]
+        self.assertIn("Your QR code receipt:", guest_receipt_message)
+        self.assertIn(receipt_url, guest_receipt_message)
         remittance = controller.post(
             remittance_url,
             data={"csrf_token": "remit-token"},

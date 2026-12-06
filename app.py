@@ -1,3 +1,4 @@
+import base64
 import csv
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -21,6 +22,8 @@ from urllib.request import Request as UrlRequest, urlopen
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
+import qrcode
+from qrcode.image.svg import SvgPathImage
 from flask import (
     Flask,
     Response,
@@ -1410,6 +1413,30 @@ def manager_remittance_whatsapp_url(booking, payment, settings):
     return f"https://wa.me/{phone}?{urlencode({'text': message})}"
 
 
+def whatsapp_phone_number(phone):
+    number = re.sub(r"\D", "", str(phone or ""))
+    if number.startswith("0") and len(number) == 11:
+        number = "234" + number[1:]
+    return number if re.fullmatch(r"[1-9]\d{7,14}", number) else ""
+
+
+def controller_guest_receipt_whatsapp_url(booking, receipt_url):
+    phone = whatsapp_phone_number(booking.get("phone"))
+    if not phone:
+        return ""
+    message = (
+        f"Hello {booking['guest_name']}, your NaijaRooms booking is confirmed.\n"
+        f"Hotel: {booking['hotel_name']}\n"
+        f"Booking reference: {booking['reference']}\n"
+        f"Room: {booking['room_type']} ({booking['room_number']})\n"
+        f"Stay: {booking['check_in']} to {booking['check_out']}\n"
+        f"Amount paid: NGN {int(booking['amount_paid']):,.0f}\n"
+        f"Your QR code receipt: {receipt_url}\n"
+        "You can print or save the receipt as a PDF from that page."
+    )
+    return f"https://wa.me/{phone}?{urlencode({'text': message})}"
+
+
 def command_center_booking_payments(hotel_id=None):
     if SUPABASE_ENABLED:
         payments_query = get_supabase_admin().table(
@@ -1451,6 +1478,8 @@ def command_center_booking_payments(hotel_id=None):
         results.append({
             **payment,
             **booking,
+            "paystack_status": payment["status"],
+            "booking_status": booking["status"],
             "amount_paid": int(payment["amount"]) // 100,
             "approved": booking["status"] in {
                 "booked", "checked_in", "checked_out",
@@ -3681,7 +3710,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
     if SUPABASE_ENABLED:
         client = get_supabase_admin()
         reservations = client.table("reservations").select(
-            "id, hotel_id, guest_name, room_number, check_in, check_out, amount, status"
+            "id, hotel_id, guest_name, phone, room_number, check_in, check_out, amount, status"
         ).eq("id", reservation_id).eq(
             "hotel_id", hotel_id
         ).eq("booking_source", "online").limit(1).execute().data
@@ -3698,7 +3727,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
         room = room_rows[0] if room_rows else None
     else:
         row = get_db().execute(
-            """SELECT r.id, r.hotel_id, r.guest_name, r.room_number,
+            """SELECT r.id, r.hotel_id, r.guest_name, r.phone, r.room_number,
             r.check_in, r.check_out, r.amount, r.status, h.name AS hotel_name,
             rm.name AS room_type
             FROM reservations r
@@ -3724,6 +3753,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
         "hotel_id": str(reservation["hotel_id"]),
         "hotel_name": hotel["name"],
         "guest_name": reservation["guest_name"],
+        "phone": reservation["phone"],
         "room_number": reservation["room_number"],
         "room_type": room["name"],
         "check_in": str(reservation["check_in"]),
@@ -3743,15 +3773,44 @@ def booking_push_token(reservation_id, hotel_id):
     })
 
 
+def public_booking_receipt_url(reservation_id, hotel_id):
+    receipt_token = URLSafeTimedSerializer(
+        app.config["SECRET_KEY"], salt="public-booking-receipt"
+    ).dumps({
+        "reservation_id": str(reservation_id),
+        "hotel_id": str(hotel_id),
+    })
+    return url_for(
+        "public_booking_receipt",
+        token=receipt_token,
+        _external=True,
+    )
+
+
+def booking_receipt_qr_data_uri(receipt_url):
+    qr = qrcode.QRCode(
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(receipt_url)
+    qr.make(fit=True)
+    svg = qr.make_image(image_factory=SvgPathImage).to_string()
+    encoded_svg = base64.b64encode(svg).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded_svg}"
+
+
 def verified_booking_receipt(reservation_id, hotel_id):
     if SUPABASE_ENABLED:
         client = get_supabase_admin()
         reservations = client.table("reservations").select(
             "id, hotel_id, guest_name, room_number, check_in, check_out, amount, "
-            "amount_paid, payment_method, status"
+            "amount_paid, payment_method, payment_status, status"
         ).eq("id", reservation_id).eq(
             "hotel_id", hotel_id
-        ).eq("booking_source", "online").limit(1).execute().data
+        ).eq("booking_source", "online").eq(
+            "payment_status", "paid"
+        ).limit(1).execute().data
         reservation = reservations[0] if reservations else None
         hotels = client.table("hotels").select("name").eq(
             "id", hotel_id
@@ -3767,12 +3826,14 @@ def verified_booking_receipt(reservation_id, hotel_id):
         row = get_db().execute(
             """SELECT r.id, r.hotel_id, r.guest_name, r.room_number,
             r.check_in, r.check_out, r.amount, r.amount_paid, r.payment_method,
-            r.status, h.name AS hotel_name, rm.name AS room_type
+            r.payment_status, r.status, h.name AS hotel_name,
+            rm.name AS room_type
             FROM reservations r
             JOIN hotels h ON h.id = r.hotel_id
             JOIN rooms rm ON rm.hotel_id = r.hotel_id
                 AND rm.number = r.room_number
-            WHERE r.id = ? AND r.hotel_id = ? AND r.booking_source = 'online'""",
+            WHERE r.id = ? AND r.hotel_id = ?
+              AND r.booking_source = 'online' AND r.payment_status = 'paid'""",
             (reservation_id, hotel_id),
         ).fetchone()
         reservation = dict(row) if row else None
@@ -3901,17 +3962,7 @@ def send_booking_receipt_notifications(
             reservation_id,
         )
         return 0
-    receipt_token = URLSafeTimedSerializer(
-        app.config["SECRET_KEY"], salt="public-booking-receipt"
-    ).dumps({
-        "reservation_id": str(reservation_id),
-        "hotel_id": str(hotel_id),
-    })
-    receipt_url = url_for(
-        "public_booking_receipt",
-        token=receipt_token,
-        _external=True,
-    )
+    receipt_url = public_booking_receipt_url(reservation_id, hotel_id)
     subscriptions = booking_push_subscriptions(reservation_id, hotel_id)
     if subscription_endpoint:
         subscriptions = [
@@ -5079,16 +5130,8 @@ def public_booking_api_status():
     receipt_url = ""
     notification_sent = False
     if booking_approved:
-        receipt_token = URLSafeTimedSerializer(
-            app.config["SECRET_KEY"], salt="public-booking-receipt"
-        ).dumps({
-            "reservation_id": reservation_id,
-            "hotel_id": hotel_id,
-        })
-        receipt_url = url_for(
-            "public_booking_receipt",
-            token=receipt_token,
-            _external=True,
+        receipt_url = public_booking_receipt_url(
+            reservation_id, hotel_id
         )
         try:
             subscriptions = booking_push_subscriptions(reservation_id, hotel_id)
@@ -5620,16 +5663,7 @@ def online_booking_payment_return():
             "booked", "checked_in", "checked_out",
         },
         receipt_url=(
-            url_for(
-                "public_booking_receipt",
-                token=URLSafeTimedSerializer(
-                    app.config["SECRET_KEY"], salt="public-booking-receipt"
-                ).dumps({
-                    "reservation_id": reservation_id,
-                    "hotel_id": hotel_id,
-                }),
-                _external=True,
-            )
+            public_booking_receipt_url(reservation_id, hotel_id)
             if booking["status"] in {"booked", "checked_in", "checked_out"}
             else ""
         ),
@@ -5653,7 +5687,14 @@ def public_booking_receipt():
     )
     if not receipt:
         abort(404)
-    return render_template("booking_receipt.html", receipt=receipt)
+    receipt_url = url_for(
+        "public_booking_receipt", token=token, _external=True
+    )
+    return render_template(
+        "booking_receipt.html",
+        receipt=receipt,
+        receipt_qr_data_uri=booking_receipt_qr_data_uri(receipt_url),
+    )
 
 
 def command_center_hotels_for_display():
@@ -5829,6 +5870,23 @@ def render_command_center_page(page):
             if selected_payout_hotel_id
             else {"bookings": [], "booking_count": 0, "total_remitted": 0}
         )
+        booking_payments = command_center_booking_payments(
+            hotel_id=selected_payout_hotel_id or None
+        )
+        for payment in booking_payments:
+            if (
+                selected_payout_hotel_id
+                and payment["paystack_status"] == "success"
+                and payment["approved"]
+            ):
+                receipt_url = public_booking_receipt_url(
+                    payment["reservation_id"], payment["hotel_id"]
+                )
+                payment["guest_receipt_whatsapp_url"] = (
+                    controller_guest_receipt_whatsapp_url(
+                        payment, receipt_url
+                    )
+                )
         page_context.update({
             "hotels": hotels,
             "selected_payout_hotel": selected_payout_hotel,
@@ -5854,9 +5912,7 @@ def render_command_center_page(page):
                 )
                 if selected_payout_hotel else ""
             ),
-            "booking_payments": command_center_booking_payments(
-                hotel_id=selected_payout_hotel_id or None
-            ),
+            "booking_payments": booking_payments,
         })
     return render_template(
         "command_center.html",

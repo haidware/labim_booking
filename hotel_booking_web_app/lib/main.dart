@@ -749,7 +749,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       await _requestApartmentAvailability(hotel, room);
       return;
     }
-    final checkoutWindow = whatsapp_popup.openWhatsAppPopup();
     setState(() {
       _submittingBooking = true;
       _error = null;
@@ -772,14 +771,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       if (dialogContext.mounted) Navigator.of(dialogContext).pop();
       _linkPushSubscription(confirmation);
       final checkoutUri = Uri.tryParse(confirmation.checkoutUrl);
-      var checkoutOpened =
-          checkoutUri != null &&
-          checkoutWindow?.navigate(checkoutUri.toString()) == true;
-      if (checkoutUri != null && !checkoutOpened) {
-        checkoutOpened =
-            await (widget.whatsappLauncher?.call(checkoutUri) ??
-                launchUrl(checkoutUri, mode: LaunchMode.externalApplication));
-      }
+      final checkoutOpened =
+          checkoutUri != null && await _openPaystackCheckout(checkoutUri);
       if (checkoutOpened && mounted) {
         setState(() {
           _paymentHandoffOpened = true;
@@ -787,14 +780,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         });
         _startBookingStatusPolling(confirmation);
       } else if (mounted) {
-        checkoutWindow?.close();
         setState(() {
           _error =
               'Your booking is saved. Paystack could not be opened; use the payment button to retry.';
         });
       }
     } on BookingApiException catch (error) {
-      checkoutWindow?.close();
       if (error.statusCode == 409) {
         bookingDialogClosed = true;
         if (dialogContext.mounted) Navigator.of(dialogContext).pop();
@@ -804,7 +795,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       if (mounted) setState(() => _error = error.message);
       if (dialogContext.mounted) setDialogState(() {});
     } catch (_) {
-      checkoutWindow?.close();
       if (mounted) {
         setState(() => _error = 'Could not submit the booking. Please retry.');
       }
@@ -979,19 +969,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       setState(() => _error = 'The Paystack checkout link is invalid.');
       return;
     }
-    final checkoutWindow = whatsapp_popup.openWhatsAppPopup();
     setState(() {
       _submittingPayment = true;
       _error = null;
     });
     try {
-      var checkoutOpened =
-          checkoutWindow?.navigate(checkoutUri.toString()) == true;
-      if (!checkoutOpened) {
-        checkoutOpened =
-            await (widget.whatsappLauncher?.call(checkoutUri) ??
-                launchUrl(checkoutUri, mode: LaunchMode.externalApplication));
-      }
+      final checkoutOpened = await _openPaystackCheckout(checkoutUri);
       if (!checkoutOpened) {
         if (mounted) {
           setState(
@@ -1006,7 +989,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         _startBookingStatusPolling(confirmation);
       }
     } catch (error, stackTrace) {
-      checkoutWindow?.close();
       debugPrint('Paystack checkout navigation failed: $error\n$stackTrace');
       if (mounted) {
         setState(() => _error = 'Could not open Paystack. Please retry.');
@@ -1014,6 +996,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     } finally {
       if (mounted) setState(() => _submittingPayment = false);
     }
+  }
+
+  Future<bool> _openPaystackCheckout(Uri checkoutUri) {
+    return widget.whatsappLauncher?.call(checkoutUri) ??
+        launchUrl(
+          checkoutUri,
+          mode: LaunchMode.externalApplication,
+          webOnlyWindowName: '_self',
+        );
   }
 
   @override

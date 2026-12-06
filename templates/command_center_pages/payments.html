@@ -2,7 +2,7 @@
   <div class="panel-heading">
     <div>
       <strong>Paystack hotel payments and remittances</strong>
-      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. For a verified guest payment, send the prefilled confirmation to the hotel before Reception approves the booking. After approval and manual transfer, confirm the remittance separately. WhatsApp messages are never sent automatically; tap Send in WhatsApp.</small>
+      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. For a verified guest payment, send the prefilled confirmation to the hotel before Reception approves the booking. After approval, the Controller can open a prefilled receipt message to the guest. After manual transfer, confirm the remittance separately. WhatsApp messages are never sent automatically; tap Send in WhatsApp.</small>
     </div>
   </div>
   <form method="get" action="{{ url_for('command_center_payments') }}">
@@ -47,7 +47,7 @@
       <td>₦{{ '{:,.0f}'.format(payment.amount_paid) }}</td>
       <td>{{ payment.reference }}</td>
       <td>
-        {% if payment.status == 'refund_required' %}
+        {% if payment.paystack_status == 'refund_required' %}
         Refund required · room hold unavailable
         {% elif payment.approved %}
         Reception approved
@@ -56,7 +56,7 @@
         {% endif %}
       </td>
       <td>
-        {% if payment.status == 'refund_required' %}
+        {% if payment.paystack_status == 'refund_required' %}
         Review refund
         {% elif not selected_payout_hotel_id %}
         <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, month=reporting_month) }}">Select hotel</a>
@@ -67,6 +67,14 @@
         <small>Hotel WhatsApp unavailable</small>
         {% endif %}
         <br>
+        {% if payment.approved %}
+        {% if payment.guest_receipt_whatsapp_url %}
+        <a class="secondary-button" href="{{ payment.guest_receipt_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Send receipt to guest</a>
+        {% else %}
+        <small>Guest WhatsApp unavailable</small>
+        {% endif %}
+        <br>
+        {% endif %}
         {% if payment.payout_status == 'remitted' %}
         <small>Remitted {{ payment.remitted_at }}</small>
         {% elif payment.approved %}

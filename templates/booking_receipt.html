@@ -11,7 +11,11 @@
     .receipt-card { max-width: 680px; margin: 32px auto; padding: 28px; border: 1px solid #dce5eb; border-radius: 16px; background: #fff; }
     .receipt-status { color: #176b48; font-weight: 700; }
     .receipt-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
-    @media print { .public-booking-header, .receipt-actions { display: none; } .receipt-card { border: 0; margin: 0 auto; } }
+    .receipt-qr { margin-top: 24px; text-align: center; }
+    .receipt-qr img { width: 168px; height: 168px; }
+    .receipt-qr p { color: #526e78; font-size: 13px; }
+    @page { size: A4; margin: 16mm; }
+    @media print { .public-booking-header, .receipt-actions { display: none; } .receipt-card { border: 0; margin: 0 auto; padding: 0; } }
   </style>
 </head>
 <body class="public-booking-page">
@@ -33,8 +37,12 @@
         <dt>Payment method</dt><dd>{{ receipt.payment_method }}</dd>
         <dt>Amount paid</dt><dd>₦{{ '{:,.0f}'.format(receipt.amount_paid) }}</dd>
       </dl>
+      <div class="receipt-qr">
+        <img src="{{ receipt_qr_data_uri }}" alt="QR code for this booking receipt">
+        <p>Scan to reopen this verified receipt.</p>
+      </div>
       <div class="receipt-actions">
-        <button class="primary-button" type="button" onclick="window.print()">Print receipt</button>
+        <button class="primary-button" type="button" onclick="window.print()">Print / Save as PDF</button>
         <a class="primary-button" href="{{ url_for('home') }}">Return to NaijaRooms</a>
       </div>
     </section>
