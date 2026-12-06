@@ -2,7 +2,7 @@
   <div class="panel-heading">
     <div>
       <strong>Paystack hotel payments and remittances</strong>
-      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. After Reception approves a booking and you transfer the funds, click <strong>Confirm payment sent</strong> to record the remittance and open a prefilled WhatsApp message. Review it and tap Send; WhatsApp messages are never sent automatically.</small>
+      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. For a verified guest payment, send the prefilled confirmation to the hotel before Reception approves the booking. After approval and manual transfer, confirm the remittance separately. WhatsApp messages are never sent automatically; tap Send in WhatsApp.</small>
     </div>
   </div>
   <form method="get" action="{{ url_for('command_center_payments') }}">
@@ -61,10 +61,16 @@
         Review refund
         {% elif not selected_payout_hotel_id %}
         <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, hotel_id=selected_hotel_id or None, month=reporting_month) }}">Select hotel</a>
-        {% elif payment.payout_status == 'remitted' %}
-        <small>Remitted {{ payment.remitted_at }}</small>
         {% else %}
-        {% if payment.approved %}
+        {% if payment.manager_payment_confirmation_url %}
+        <a class="secondary-button" href="{{ payment.manager_payment_confirmation_url }}" target="_blank" rel="noopener noreferrer">Send payment confirmation</a>
+        {% else %}
+        <small>Hotel WhatsApp unavailable</small>
+        {% endif %}
+        <br>
+        {% if payment.payout_status == 'remitted' %}
+        <small>Remitted {{ payment.remitted_at }}</small>
+        {% elif payment.approved %}
         {% if not payout_details_complete %}
         <small>Hotel payout details incomplete</small>
         {% else %}

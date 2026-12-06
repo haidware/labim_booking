@@ -1365,6 +1365,31 @@ def hotel_remittance_details_complete(settings):
     )
 
 
+def manager_payment_confirmation_whatsapp_url(booking, payment, settings):
+    phone = re.sub(r"\D", "", settings.get("reception_whatsapp", ""))
+    if not re.fullmatch(r"[1-9]\d{7,14}", phone):
+        return ""
+    reception_status = (
+        "Approved"
+        if booking["status"] in {"booked", "checked_in", "checked_out"}
+        else "Pending"
+    )
+    message = (
+        "NaijaRooms guest payment confirmation.\n"
+        f"Hotel: {booking['hotel_name']}\n"
+        f"Booking reference: {booking['reference']}\n"
+        f"Guest: {booking['guest_name']}\n"
+        f"Room: {booking['room_type']} ({booking['room_number']})\n"
+        f"Stay: {booking['check_in']} to {booking['check_out']}\n"
+        f"Amount paid by guest: NGN {int(payment['amount']) / 100:,.2f}\n"
+        f"Paystack reference: {payment['reference']}\n"
+        f"Reception approval: {reception_status}\n"
+        "Payment is verified by Paystack. Please confirm it with Reception "
+        "so the booking can be approved. This is not a remittance notice."
+    )
+    return f"https://wa.me/{phone}?{urlencode({'text': message})}"
+
+
 def manager_remittance_whatsapp_url(booking, payment, settings):
     phone = re.sub(r"\D", "", settings.get("reception_whatsapp", ""))
     if not re.fullmatch(r"[1-9]\d{7,14}", phone):
@@ -1432,6 +1457,12 @@ def command_center_booking_payments(hotel_id=None):
             },
             "manager_whatsapp_url": manager_remittance_whatsapp_url(
                 booking, payment, settings
+            ),
+            "manager_payment_confirmation_url": (
+                manager_payment_confirmation_whatsapp_url(
+                    booking, payment, settings
+                )
+                if payment["status"] == "success" else ""
             ),
         })
     return results

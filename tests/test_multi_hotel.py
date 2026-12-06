@@ -2084,6 +2084,24 @@ class MultiHotelFlowTests(unittest.TestCase):
         )
         self.assertEqual(pending_dashboard.status_code, 200)
         self.assertIn(b"Awaiting booking approval", pending_dashboard.data)
+        self.assertIn(b"Send payment confirmation", pending_dashboard.data)
+        with self.app_module.app.app_context():
+            pending_payments = self.app_module.command_center_booking_payments(
+                hotel_id=hotel_id
+            )
+            self.assertEqual(len(pending_payments), 1)
+            confirmation_url = pending_payments[0][
+                "manager_payment_confirmation_url"
+            ]
+        self.assertTrue(confirmation_url.startswith("https://wa.me/2348012345678?"))
+        confirmation_message = parse_qs(
+            urlparse(confirmation_url).query
+        )["text"][0]
+        self.assertIn("guest payment confirmation", confirmation_message)
+        self.assertIn("Paystack Guest", confirmation_message)
+        self.assertIn("Paystack reference:", confirmation_message)
+        self.assertIn("Reception approval: Pending", confirmation_message)
+        self.assertIn("not a remittance notice", confirmation_message)
         not_approved = controller.post(
             remittance_url,
             data={
@@ -2133,6 +2151,7 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b"Paystack Suite Bank", selected_dashboard.data)
         self.assertIn(b"12345678", selected_dashboard.data)
         self.assertIn(b"+2348012345678", selected_dashboard.data)
+        self.assertIn(b"Send payment confirmation", selected_dashboard.data)
         self.assertIn(b"Confirm payment sent &amp; open WhatsApp", selected_dashboard.data)
         remittance = controller.post(
             remittance_url,
