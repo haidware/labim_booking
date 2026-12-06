@@ -38,6 +38,93 @@
       <p class="empty-state">This hotel has no room categories yet. Room categories come from the room names set by the hotel Manager.</p>
       {% endif %}
     </fieldset>
+    <fieldset class="event-rate-fields" data-event-packages>
+      <legend>Premium packages (optional)</legend>
+      <p>Ticket fee is charged once per booking. Partner fees and additional charges are charged once per booking.</p>
+      <input type="hidden" name="package_count" value="{{ event.premium_packages|length if event else 0 }}" data-package-count>
+      <div data-package-list>
+        {% if event %}
+        {% for package in event.premium_packages %}
+        {% set package_index = loop.index0 %}
+        <div class="event-package-card" data-package-row>
+          <input type="hidden" data-package-field="id" name="packages[{{ package_index }}][id]" value="{{ package.id }}">
+          <label>Package name
+            <input type="text" data-package-field="name" name="packages[{{ package_index }}][name]" value="{{ package.name }}" maxlength="100" required>
+          </label>
+          <label>Package details (optional)
+            <textarea data-package-field="description" name="packages[{{ package_index }}][description]" rows="2" maxlength="1000">{{ package.description }}</textarea>
+          </label>
+          <label>Ticket fee (₦, once per booking)
+            <input type="number" data-package-field="ticket_fee" name="packages[{{ package_index }}][ticket_fee]" min="0" max="1000000000" step="1" value="{{ package.ticket_fee }}">
+          </label>
+          <label>Guaranteed partner fee (₦, once per booking)
+            <input type="number" data-package-field="partner_fee" name="packages[{{ package_index }}][partner_fee]" min="0" max="1000000000" step="1" value="{{ package.partner_fee }}">
+          </label>
+          <input type="hidden" data-package-field="charge_count" name="packages[{{ package_index }}][charge_count]" value="{{ package.additional_charges|length }}">
+          <div data-charge-list>
+            {% for charge in package.additional_charges %}
+            <div class="event-package-charge" data-charge-row>
+              <label>Additional charge name
+                <input type="text" data-charge-field="name" name="packages[{{ package_index }}][charges][{{ loop.index0 }}][name]" value="{{ charge.name }}" maxlength="100">
+              </label>
+              <label>Amount (₦)
+                <input type="number" data-charge-field="amount" name="packages[{{ package_index }}][charges][{{ loop.index0 }}][amount]" value="{{ charge.amount }}" min="1" max="1000000000" step="1">
+              </label>
+              <button type="button" data-remove-charge>Remove charge</button>
+            </div>
+            {% endfor %}
+          </div>
+          <button type="button" data-add-charge>Add additional charge</button>
+          <button type="button" data-remove-package>Remove package</button>
+        </div>
+        {% endfor %}
+        {% endif %}
+      </div>
+      <button type="button" data-add-package>Add premium package</button>
+      <template data-package-template>
+        <div class="event-package-card" data-package-row>
+          <input type="hidden" data-package-field="id">
+          <label>Package name
+            <input type="text" data-package-field="name" maxlength="100" required>
+          </label>
+          <label>Package details (optional)
+            <textarea data-package-field="description" rows="2" maxlength="1000"></textarea>
+          </label>
+          <label>Ticket fee (₦, once per booking)
+            <input type="number" data-package-field="ticket_fee" min="0" max="1000000000" step="1" value="0">
+          </label>
+          <label>Guaranteed partner fee (₦, once per booking)
+            <input type="number" data-package-field="partner_fee" min="0" max="1000000000" step="1" value="0">
+          </label>
+          <input type="hidden" data-package-field="charge_count" value="0">
+          <div data-charge-list></div>
+          <button type="button" data-add-charge>Add additional charge</button>
+          <button type="button" data-remove-package>Remove package</button>
+        </div>
+      </template>
+      <template data-charge-template>
+        <div class="event-package-charge" data-charge-row>
+          <label>Additional charge name
+            <input type="text" data-charge-field="name" maxlength="100">
+          </label>
+          <label>Amount (₦)
+            <input type="number" data-charge-field="amount" min="1" max="1000000000" step="1">
+          </label>
+          <button type="button" data-remove-charge>Remove charge</button>
+        </div>
+      </template>
+      {% if event and event.premium_packages %}
+      <div class="event-package-links">
+        <strong>Links for external event pages</strong>
+        <p>Copy the matching link into that package’s booking button. It opens this event and package in NaijaRooms.</p>
+        {% for package in event.premium_packages %}
+        <label>{{ package.name }} booking link
+          <input type="url" value="{{ package.booking_url }}" readonly>
+        </label>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </fieldset>
     <label class="event-active-toggle">
       <input type="checkbox" name="is_active" value="1" {% if event is none or event.is_active %}checked{% endif %}>
       Show this event to guests
@@ -66,3 +153,53 @@
   <p class="empty-state">Register a hotel before adding events.</p>
   {% endif %}
 </section>
+
+<script>
+document.querySelectorAll('[data-event-packages]').forEach((container) => {
+  const form = container.closest('form');
+  const packageList = container.querySelector('[data-package-list]');
+  const packageCount = container.querySelector('[data-package-count]');
+  const packageTemplate = container.querySelector('[data-package-template]');
+  const chargeTemplate = container.querySelector('[data-charge-template]');
+
+  const syncNames = () => {
+    const packages = [...packageList.querySelectorAll('[data-package-row]')];
+    packageCount.value = packages.length;
+    packages.forEach((packageRow, packageIndex) => {
+      packageRow.querySelector('[data-package-field="id"]').name = `packages[${packageIndex}][id]`;
+      packageRow.querySelector('[data-package-field="name"]').name = `packages[${packageIndex}][name]`;
+      packageRow.querySelector('[data-package-field="description"]').name = `packages[${packageIndex}][description]`;
+      packageRow.querySelector('[data-package-field="ticket_fee"]').name = `packages[${packageIndex}][ticket_fee]`;
+      packageRow.querySelector('[data-package-field="partner_fee"]').name = `packages[${packageIndex}][partner_fee]`;
+      packageRow.querySelector('[data-package-field="charge_count"]').name = `packages[${packageIndex}][charge_count]`;
+      const charges = [...packageRow.querySelectorAll('[data-charge-row]')];
+      packageRow.querySelector('[data-package-field="charge_count"]').value = charges.length;
+      charges.forEach((charge, chargeIndex) => {
+        charge.querySelector('[data-charge-field="name"]').name = `packages[${packageIndex}][charges][${chargeIndex}][name]`;
+        charge.querySelector('[data-charge-field="amount"]').name = `packages[${packageIndex}][charges][${chargeIndex}][amount]`;
+      });
+    });
+  };
+
+  container.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.matches('[data-add-package]')) {
+      packageList.append(packageTemplate.content.cloneNode(true));
+    } else if (button.matches('[data-add-charge]')) {
+      button.closest('[data-package-row]').querySelector('[data-charge-list]')
+        .append(chargeTemplate.content.cloneNode(true));
+    } else if (button.matches('[data-remove-package]')) {
+      button.closest('[data-package-row]').remove();
+    } else if (button.matches('[data-remove-charge]')) {
+      button.closest('[data-charge-row]').remove();
+    } else {
+      return;
+    }
+    syncNames();
+  });
+
+  form.addEventListener('submit', syncNames);
+  syncNames();
+});
+</script>

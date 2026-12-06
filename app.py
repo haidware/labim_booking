@@ -351,13 +351,13 @@ def hotel_photo_paths(hotel):
 def command_center_hotels():
     if SUPABASE_ENABLED:
         hotels = get_supabase_admin().table("hotels").select(
-            "id, hotel_number, name, city, state, discount_percent, "
+            "id, hotel_number, name, slug, city, state, discount_percent, "
             "discount_start_date, discount_end_date, discount_cancelled_at, "
             "pricing_mode"
         ).order("hotel_number").execute().data
     else:
         rows = get_db().execute(
-        """SELECT id, hotel_number, name, city, state, discount_percent,
+        """SELECT id, hotel_number, name, slug, city, state, discount_percent,
         discount_start_date, discount_end_date, discount_cancelled_at,
         pricing_mode
         FROM hotels ORDER BY hotel_number"""
@@ -410,13 +410,14 @@ def hotel_events(hotel_id, *, active_only=False, upcoming_only=False):
     if SUPABASE_ENABLED:
         query = get_supabase_admin().table("hotel_events").select(
             "id, hotel_id, title, description, image_url, read_more_url, "
-            "start_date, end_date, is_active, created_at, updated_at"
+            "start_date, end_date, premium_packages, is_active, created_at, updated_at"
         ).eq("hotel_id", hotel_id)
         if active_only:
             query = query.eq("is_active", True)
         if upcoming_only:
             query = query.gte("end_date", date.today().isoformat())
-        return query.order("start_date").order("title").execute().data
+        rows = query.order("start_date").order("title").execute().data
+        return [normalize_hotel_event(row) for row in rows]
     clauses = ["hotel_id = ?"]
     values = [hotel_id]
     if active_only:
@@ -426,12 +427,23 @@ def hotel_events(hotel_id, *, active_only=False, upcoming_only=False):
         values.append(date.today().isoformat())
     rows = get_db().execute(
         """SELECT id, hotel_id, title, description, image_url, read_more_url,
-        start_date, end_date, is_active, created_at, updated_at
+        start_date, end_date, premium_packages_json, is_active, created_at, updated_at
         FROM hotel_events WHERE """ + " AND ".join(clauses) +
         " ORDER BY start_date, title",
         values,
     ).fetchall()
-    return [dict(row) for row in rows]
+    return [normalize_hotel_event(dict(row)) for row in rows]
+
+
+def normalize_hotel_event(event):
+    event = dict(event)
+    if "premium_packages_json" in event:
+        event["premium_packages"] = json.loads(
+            event.pop("premium_packages_json") or "[]"
+        )
+    else:
+        event["premium_packages"] = event.get("premium_packages") or []
+    return event
 
 
 def parse_hotel_event_id(value):
@@ -449,19 +461,102 @@ def hotel_event(hotel_id, event_id, *, active_only=True):
         return None
     if SUPABASE_ENABLED:
         query = get_supabase_admin().table("hotel_events").select(
-            "id, hotel_id, title, start_date, end_date, is_active"
+            "id, hotel_id, title, description, start_date, end_date, "
+            "premium_packages, is_active"
         ).eq("id", event_id).eq("hotel_id", hotel_id)
         if active_only:
             query = query.eq("is_active", True)
         rows = query.limit(1).execute().data
-        return rows[0] if rows else None
-    query = """SELECT id, hotel_id, title, start_date, end_date, is_active
-        FROM hotel_events WHERE id = ? AND hotel_id = ?"""
+        return normalize_hotel_event(rows[0]) if rows else None
+    query = """SELECT id, hotel_id, title, description, start_date, end_date,
+        is_active, premium_packages_json FROM hotel_events
+        WHERE id = ? AND hotel_id = ?"""
     values = [event_id, hotel_id]
     if active_only:
         query += " AND is_active = 1"
     row = get_db().execute(query, values).fetchone()
-    return dict(row) if row else None
+    return normalize_hotel_event(dict(row)) if row else None
+
+
+def parse_event_packages(form):
+    try:
+        package_count = int(form.get("package_count", "0") or "0")
+    except (TypeError, ValueError) as error:
+        raise ValueError("Enter valid premium package details.") from error
+    if not 0 <= package_count <= 20:
+        raise ValueError("An event can have up to 20 premium packages.")
+
+    packages = []
+    package_ids = set()
+    package_names = set()
+    for package_index in range(package_count):
+        prefix = f"packages[{package_index}]"
+        name = form_text(form.get(f"{prefix}[name]"))
+        description = form_text(form.get(f"{prefix}[description]"))
+        ticket_fee_text = form_text(form.get(f"{prefix}[ticket_fee]"))
+        partner_fee_text = form_text(form.get(f"{prefix}[partner_fee]"))
+        package_id = form_text(form.get(f"{prefix}[id]"))
+        try:
+            charge_count = int(
+                form.get(f"{prefix}[charge_count]", "0") or "0"
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError("Enter valid additional package charges.") from error
+        if not any((name, description, ticket_fee_text, partner_fee_text,
+                    package_id)) and charge_count == 0:
+            continue
+        if not name or len(name) > 100:
+            raise ValueError("Each premium package needs a name of at most 100 characters.")
+        if len(description) > 1000:
+            raise ValueError("Package details must be 1,000 characters or fewer.")
+        normalized_name = name.casefold()
+        if normalized_name in package_names:
+            raise ValueError("Premium package names must be unique within an event.")
+        package_names.add(normalized_name)
+        if not 0 <= charge_count <= 20:
+            raise ValueError("A premium package can have up to 20 additional charges.")
+        try:
+            package_id = str(UUID(package_id)) if package_id else str(uuid4())
+            ticket_fee = int(ticket_fee_text or "0")
+            partner_fee = int(partner_fee_text or "0")
+        except (TypeError, ValueError) as error:
+            raise ValueError("Enter valid premium package fees.") from error
+        if package_id in package_ids:
+            raise ValueError("Premium package IDs must be unique.")
+        package_ids.add(package_id)
+        if not 0 <= ticket_fee <= 1_000_000_000:
+            raise ValueError("Ticket fees must be between ₦0 and ₦1,000,000,000.")
+        if not 0 <= partner_fee <= 1_000_000_000:
+            raise ValueError("Partner fees must be between ₦0 and ₦1,000,000,000.")
+
+        additional_charges = []
+        for charge_index in range(charge_count):
+            charge_prefix = f"{prefix}[charges][{charge_index}]"
+            charge_name = form_text(form.get(f"{charge_prefix}[name]"))
+            charge_amount_text = form_text(form.get(f"{charge_prefix}[amount]"))
+            if not charge_name and not charge_amount_text:
+                continue
+            try:
+                charge_amount = int(charge_amount_text)
+            except (TypeError, ValueError) as error:
+                raise ValueError("Enter a valid amount for each additional charge.") from error
+            if not charge_name or len(charge_name) > 100:
+                raise ValueError("Each additional charge needs a name of at most 100 characters.")
+            if not 1 <= charge_amount <= 1_000_000_000:
+                raise ValueError("Additional charges must be between ₦1 and ₦1,000,000,000.")
+            additional_charges.append({
+                "name": charge_name,
+                "amount": charge_amount,
+            })
+        packages.append({
+            "id": package_id,
+            "name": name,
+            "description": description,
+            "ticket_fee": ticket_fee,
+            "partner_fee": partner_fee,
+            "additional_charges": additional_charges,
+        })
+    return packages
 
 
 def hotel_event_room_rates(event_id):
@@ -1731,7 +1826,7 @@ def fail_hotel_booking_payment(reference, hotel_id, reservation_id):
 
 
 def initialize_hotel_booking_payment(
-    reservation_id, hotel_id, guest_email, amount
+    reservation_id, hotel_id, guest_email, amount, booking_context=None
 ):
     amount = int(amount)
     if amount <= 0:
@@ -1775,6 +1870,11 @@ def initialize_hotel_booking_payment(
                 "hotel_id": hotel_id,
                 "reservation_id": str(reservation_id),
                 "payment_type": "hotel_booking",
+                "event_title": (booking_context or {}).get("event_title", ""),
+                "package_name": (booking_context or {}).get("package_name", ""),
+                "ticket_quantity": (booking_context or {}).get(
+                    "ticket_quantity", 0
+                ),
             },
         })
     except (RuntimeError, ValueError) as error:
@@ -2100,6 +2200,7 @@ def init_db():
             read_more_url TEXT NOT NULL DEFAULT '',
             start_date TEXT NOT NULL,
             end_date TEXT NOT NULL,
+            premium_packages_json TEXT NOT NULL DEFAULT '[]',
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -2517,6 +2618,17 @@ def init_db():
         db.execute("ALTER TABLE reservations ADD COLUMN hold_expires_at TEXT")
     if "event_id" not in reservation_columns:
         db.execute("ALTER TABLE reservations ADD COLUMN event_id TEXT")
+    if "event_package_json" not in reservation_columns:
+        db.execute(
+            "ALTER TABLE reservations ADD COLUMN event_package_json TEXT NOT NULL DEFAULT '{}'"
+        )
+    event_columns = {
+        column[1] for column in db.execute("PRAGMA table_info(hotel_events)")
+    }
+    if "premium_packages_json" not in event_columns:
+        db.execute(
+            "ALTER TABLE hotel_events ADD COLUMN premium_packages_json TEXT NOT NULL DEFAULT '[]'"
+        )
     db.execute(
         """CREATE INDEX IF NOT EXISTS reservations_room_stay_idx
         ON reservations (room_number, status, check_in, check_out)"""
@@ -3019,7 +3131,8 @@ def save_online_booking_settings(form, hotel_id=None):
 
 def send_reception_booking_email(recipient, hotel_name, reference, guest_name,
                                  guest_email, guest_phone, room_number,
-                                 check_in, check_out, amount):
+                                 check_in, check_out, amount,
+                                 booking_context=None):
     host = os.getenv("SMTP_HOST", "").strip()
     sender = os.getenv("SMTP_FROM_EMAIL", "").strip()
     if not host or not sender:
@@ -3039,6 +3152,31 @@ def send_reception_booking_email(recipient, hotel_name, reference, guest_name,
     reception_url = url_for(
         "reference_workspace", role="reception", page="online", _external=True
     )
+    booking_context = booking_context or {}
+    event_details = ""
+    if booking_context.get("event_title"):
+        event_details = (
+            f"\nEvent: {booking_context['event_title']}"
+            f"\nEvent details: {booking_context.get('event_description', '')}"
+        )
+        if booking_context.get("package_name"):
+            event_details += (
+                f"\nPremium package: {booking_context['package_name']}"
+                f"\nTicket quantity: {booking_context.get('ticket_quantity', 1)}"
+            )
+            if booking_context.get("package_description"):
+                event_details += (
+                    f"\nPackage details: {booking_context['package_description']}"
+                )
+            event_details += (
+                f"\nRoom subtotal: NGN {booking_context.get('room_subtotal', 0):,.0f}"
+                f"\nTicket fee: NGN {booking_context.get('ticket_fee', 0):,.0f}"
+                f"\nPartner fee: NGN {booking_context.get('partner_fee', 0):,.0f}"
+            )
+            for charge in booking_context.get("additional_charges", []):
+                event_details += (
+                    f"\n{charge['name']}: NGN {int(charge['amount']):,.0f}"
+                )
     message = EmailMessage()
     message["Subject"] = f"Online booking request {reference} - {hotel_name}"
     message["From"] = sender
@@ -3053,6 +3191,7 @@ Guest phone: {guest_phone}
 Room: {room_number}
 Stay: {check_in} to {check_out}
 Amount due: NGN {amount:,.0f}
+{event_details}
 
 The room is held for {ONLINE_HOLD_MINUTES} minutes pending transfer verification.
 Sign in as Reception and open Online Requests to review the request. Verify
@@ -3511,6 +3650,14 @@ def create_online_booking(form):
     room_number = form_text(form.get("room_number"))
     hotel_id = form_text(form.get("hotel_id"))
     event_id = parse_hotel_event_id(form.get("event_id"))
+    package_id = form_text(form.get("event_package_id"))
+    if package_id:
+        try:
+            package_id = str(UUID(package_id))
+        except (AttributeError, TypeError, ValueError) as error:
+            raise ValueError("Choose a valid premium package for this event.") from error
+    if package_id and not event_id:
+        raise ValueError("Choose an event before selecting a premium package.")
     price_range = form_text(form.get("price_range"))
     if price_range and price_range_bounds(price_range) is None:
         raise ValueError("Choose a valid room price range.")
@@ -3535,6 +3682,24 @@ def create_online_booking(form):
         hotel = dict(row) if row else None
     if not hotel:
         raise ValueError("Choose a hotel that is currently accepting bookings.")
+    selected_event = (
+        hotel_event(hotel_id, event_id) if event_id else None
+    )
+    if event_id and not selected_event:
+        raise ValueError("Choose an active event for this hotel.")
+    event_package = None
+    if package_id:
+        event_package = next(
+            (
+                package for package in selected_event["premium_packages"]
+                if package.get("id") == package_id
+            ),
+            None,
+        )
+        if not event_package:
+            raise ValueError(
+                "That premium package is no longer available. Refresh event details."
+            )
     settings = online_booking_settings(public=True, hotel_id=hotel_id)
     if not all(settings.get(key) for key in (
         "bank_name", "account_name", "account_number", "reception_whatsapp",
@@ -3554,6 +3719,32 @@ def create_online_booking(form):
         raise BookingAvailabilityConflict(
             "That room is no longer available for the selected dates."
         )
+    nights = (check_out - check_in).days
+    room_subtotal = nights * int(room["rate"])
+    ticket_fee = int(event_package["ticket_fee"]) if event_package else 0
+    partner_fee = int(event_package["partner_fee"]) if event_package else 0
+    additional_charges = (
+        event_package["additional_charges"] if event_package else []
+    )
+    additional_fee = sum(int(charge["amount"]) for charge in additional_charges)
+    amount = room_subtotal + ticket_fee + partner_fee + additional_fee
+    if amount <= 0 or amount > 1_000_000_000_000:
+        raise ValueError("The total booking amount is outside the supported range.")
+    payment_context = {
+        "event_title": selected_event["title"] if selected_event else "",
+        "event_description": (
+            selected_event["description"] if selected_event else ""
+        ),
+        "package_name": event_package["name"] if event_package else "",
+        "package_description": (
+            event_package["description"] if event_package else ""
+        ),
+        "ticket_quantity": 1 if event_package else 0,
+        "room_subtotal": room_subtotal,
+        "ticket_fee": ticket_fee,
+        "partner_fee": partner_fee,
+        "additional_charges": additional_charges,
+    }
 
     hold_expires_at = (
         datetime.now().astimezone() + timedelta(minutes=ONLINE_HOLD_MINUTES)
@@ -3572,6 +3763,8 @@ def create_online_booking(form):
                 "p_check_out": check_out.isoformat(),
                 "p_nightly_rate": room["rate"],
                 "p_event_id": event_id,
+                "p_event_package_id": package_id or None,
+                "p_expected_amount": amount,
             }).execute().data
         except APIError as error:
             if error.code == "P0001" and error.message:
@@ -3592,6 +3785,14 @@ def create_online_booking(form):
                         "The selected event changed or is no longer available. "
                         "Refresh event details and try again."
                     ) from error
+                if "package is not available" in error.message:
+                    raise BookingAvailabilityConflict(
+                        "The selected premium package changed. Refresh event details and try again."
+                    ) from error
+                if "booking total changed" in error.message:
+                    raise BookingAvailabilityConflict(
+                        "The booking total changed. Refresh availability and try again."
+                    ) from error
                 if "price changed" in error.message:
                     raise BookingAvailabilityConflict(
                         "The room price changed. Refresh availability and try again."
@@ -3601,6 +3802,20 @@ def create_online_booking(form):
     else:
         db = get_db()
         db.execute("BEGIN IMMEDIATE")
+        if event_package:
+            current_event = hotel_event(hotel_id, event_id)
+            current_package = next(
+                (
+                    package for package in current_event["premium_packages"]
+                    if package.get("id") == package_id
+                ),
+                None,
+            ) if current_event else None
+            if current_package != event_package:
+                db.rollback()
+                raise BookingAvailabilityConflict(
+                    "The selected premium package changed. Refresh event details and try again."
+                )
         room_status = db.execute(
             "SELECT status, rate FROM rooms WHERE hotel_id = ? AND number = ?",
             (hotel_id, room_number),
@@ -3626,6 +3841,14 @@ def create_online_booking(form):
                 room["original_rate"], pricing["discount_percent"]
             )
         )
+        room_subtotal = nights * int(room["rate"])
+        amount = room_subtotal + ticket_fee + partner_fee + additional_fee
+        if amount <= 0 or amount > 1_000_000_000_000:
+            db.rollback()
+            raise ValueError(
+                "The total booking amount is outside the supported range."
+            )
+        payment_context["room_subtotal"] = room_subtotal
         if price_range and room not in filter_rooms_by_price_range(
             [room], price_range
         ):
@@ -3651,21 +3874,25 @@ def create_online_booking(form):
             """INSERT INTO reservations
             (hotel_id, guest_name, email, phone, room_number, check_in, check_out, amount,
              amount_paid, payment_method, payment_status, status, created_at,
-             booking_source, hold_expires_at, event_id)
+             booking_source, hold_expires_at, event_id, event_package_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'Paystack', 'pending',
-                    'pending_payment', ?, 'online', ?, ?)""",
+                    'pending_payment', ?, 'online', ?, ?, ?)""",
             (
                 hotel_id, guest_name, email, phone, room_number, check_in.isoformat(),
-                check_out.isoformat(), (check_out - check_in).days * room["rate"],
-                now_iso(), hold_expires_at, event_id,
+                check_out.isoformat(), amount, now_iso(), hold_expires_at, event_id,
+                json.dumps(
+                    {
+                        **event_package,
+                        "ticket_quantity": 1,
+                    } if event_package else {}
+                ),
             ),
         )
         reservation_id = cursor.lastrowid
         db.commit()
-    amount = (check_out - check_in).days * room["rate"]
     try:
         payment_reference, checkout_url = initialize_hotel_booking_payment(
-            reservation_id, hotel_id, email, amount
+            reservation_id, hotel_id, email, amount, payment_context
         )
     except RuntimeError as error:
         raise RuntimeError(
@@ -3684,6 +3911,7 @@ def create_online_booking(form):
             check_in.isoformat(),
             check_out.isoformat(),
             amount,
+            booking_context=payment_context if selected_event else None,
         )
         email_notification_sent = True
     except (OSError, smtplib.SMTPException, ValueError):
@@ -3704,6 +3932,19 @@ def create_online_booking(form):
         "check_in": check_in.isoformat(),
         "check_out": check_out.isoformat(),
         "amount": amount,
+        "event_title": payment_context["event_title"],
+        "event_description": payment_context["event_description"],
+        "package_name": payment_context["package_name"],
+        "package_description": payment_context["package_description"],
+        "event_start_date": (
+            selected_event["start_date"] if selected_event else ""
+        ),
+        "event_end_date": selected_event["end_date"] if selected_event else "",
+        "ticket_quantity": payment_context["ticket_quantity"],
+        "room_subtotal": room_subtotal,
+        "ticket_fee": ticket_fee,
+        "partner_fee": partner_fee,
+        "additional_charges": additional_charges,
         "checkout_url": checkout_url,
         "hold_expires_at": hold_expires_at,
         "email_notification_sent": email_notification_sent,
@@ -5098,6 +5339,7 @@ def public_booking_api_hotel_events(hotel_slug):
             "read_more_url": event["read_more_url"],
             "start_date": event["start_date"],
             "end_date": event["end_date"],
+            "premium_packages": event["premium_packages"],
         } for event in events],
     })
 
@@ -5855,6 +6097,14 @@ def command_center_events_for_display():
         hotel["events"] = []
         for event in hotel_events(hotel["id"]):
             event["room_rates"] = hotel_event_room_rates(event["id"])
+            for package in event["premium_packages"]:
+                package["booking_url"] = url_for(
+                    "home",
+                    hotel=hotel["slug"],
+                    event=event["id"],
+                    package=package["id"],
+                    _external=True,
+                )
             hotel["events"].append(event)
     return hotels
 
@@ -6297,6 +6547,11 @@ def save_command_center_hotel_event(hotel_id):
     if len(description) > 3000:
         flash("Event write-up must be 3,000 characters or fewer.", "error")
         return redirect(url_for("command_center_events"))
+    try:
+        premium_packages = parse_event_packages(request.form)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("command_center_events"))
     for label, value, required in (
         ("Event image", image_url, True),
         ("Read more link", read_more_url, False),
@@ -6360,6 +6615,7 @@ def save_command_center_hotel_event(hotel_id):
         "read_more_url": read_more_url,
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
+        "premium_packages": premium_packages,
         "is_active": request.form.get("is_active") == "1",
         "created_at": existing["created_at"] if existing else timestamp,
         "updated_at": timestamp,
@@ -6388,8 +6644,8 @@ def save_command_center_hotel_event(hotel_id):
         db.execute(
             """INSERT INTO hotel_events
             (id, hotel_id, title, description, image_url, read_more_url,
-             start_date, end_date, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             start_date, end_date, premium_packages_json, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 description = excluded.description,
@@ -6397,11 +6653,13 @@ def save_command_center_hotel_event(hotel_id):
                 read_more_url = excluded.read_more_url,
                 start_date = excluded.start_date,
                 end_date = excluded.end_date,
+                premium_packages_json = excluded.premium_packages_json,
                 is_active = excluded.is_active,
                 updated_at = excluded.updated_at""",
             (
                 event_id, hotel_id, title, description, image_url,
                 read_more_url, start_date.isoformat(), end_date.isoformat(),
+                json.dumps(premium_packages),
                 int(event_values["is_active"]),
                 existing["created_at"] if existing else timestamp,
                 timestamp,

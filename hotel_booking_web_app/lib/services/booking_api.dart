@@ -138,6 +138,7 @@ class HotelEvent {
     required this.readMoreUrl,
     required this.startDate,
     required this.endDate,
+    this.premiumPackages = const [],
   });
 
   factory HotelEvent.fromJson(Map<String, dynamic> json) {
@@ -149,6 +150,10 @@ class HotelEvent {
       readMoreUrl: json['read_more_url']?.toString() ?? '',
       startDate: json['start_date']?.toString() ?? '',
       endDate: json['end_date']?.toString() ?? '',
+      premiumPackages: (json['premium_packages'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(EventPremiumPackage.fromJson)
+          .toList(),
     );
   }
 
@@ -159,6 +164,54 @@ class HotelEvent {
   final String readMoreUrl;
   final String startDate;
   final String endDate;
+  final List<EventPremiumPackage> premiumPackages;
+}
+
+class EventPremiumCharge {
+  const EventPremiumCharge({required this.name, required this.amount});
+
+  factory EventPremiumCharge.fromJson(Map<String, dynamic> json) {
+    return EventPremiumCharge(
+      name: json['name']?.toString() ?? '',
+      amount: (json['amount'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String name;
+  final int amount;
+}
+
+class EventPremiumPackage {
+  const EventPremiumPackage({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.ticketFee,
+    required this.partnerFee,
+    required this.additionalCharges,
+  });
+
+  factory EventPremiumPackage.fromJson(Map<String, dynamic> json) {
+    return EventPremiumPackage(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      ticketFee: (json['ticket_fee'] as num?)?.toInt() ?? 0,
+      partnerFee: (json['partner_fee'] as num?)?.toInt() ?? 0,
+      additionalCharges:
+          (json['additional_charges'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map(EventPremiumCharge.fromJson)
+              .toList(),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String description;
+  final int ticketFee;
+  final int partnerFee;
+  final List<EventPremiumCharge> additionalCharges;
 }
 
 class BookingConfirmation {
@@ -174,6 +227,17 @@ class BookingConfirmation {
     required this.emailNotificationSent,
     required this.pushToken,
     required this.pushPublicKey,
+    this.eventTitle = '',
+    this.eventDescription = '',
+    this.eventStartDate = '',
+    this.eventEndDate = '',
+    this.packageName = '',
+    this.packageDescription = '',
+    this.ticketQuantity = 0,
+    this.roomSubtotal = 0,
+    this.ticketFee = 0,
+    this.partnerFee = 0,
+    this.additionalCharges = const [],
   });
 
   factory BookingConfirmation.fromJson(Map<String, dynamic> json) {
@@ -189,6 +253,21 @@ class BookingConfirmation {
       emailNotificationSent: json['email_notification_sent'] == true,
       pushToken: json['push_token']?.toString() ?? '',
       pushPublicKey: json['push_public_key']?.toString() ?? '',
+      eventTitle: json['event_title']?.toString() ?? '',
+      eventDescription: json['event_description']?.toString() ?? '',
+      eventStartDate: json['event_start_date']?.toString() ?? '',
+      eventEndDate: json['event_end_date']?.toString() ?? '',
+      packageName: json['package_name']?.toString() ?? '',
+      packageDescription: json['package_description']?.toString() ?? '',
+      ticketQuantity: (json['ticket_quantity'] as num?)?.toInt() ?? 0,
+      roomSubtotal: (json['room_subtotal'] as num?)?.toDouble() ?? 0,
+      ticketFee: (json['ticket_fee'] as num?)?.toDouble() ?? 0,
+      partnerFee: (json['partner_fee'] as num?)?.toDouble() ?? 0,
+      additionalCharges:
+          (json['additional_charges'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map((charge) => EventPremiumCharge.fromJson(charge))
+              .toList(),
     );
   }
 
@@ -203,6 +282,17 @@ class BookingConfirmation {
   final bool emailNotificationSent;
   final String pushToken;
   final String pushPublicKey;
+  final String eventTitle;
+  final String eventDescription;
+  final String eventStartDate;
+  final String eventEndDate;
+  final String packageName;
+  final String packageDescription;
+  final int ticketQuantity;
+  final double roomSubtotal;
+  final double ticketFee;
+  final double partnerFee;
+  final List<EventPremiumCharge> additionalCharges;
 }
 
 class BookingApi {
@@ -335,6 +425,7 @@ class BookingApi {
     required String email,
     required String phone,
     String eventId = '',
+    String eventPackageId = '',
   }) async {
     final response = await _client.post(
       _uri('/api/public/bookings'),
@@ -350,6 +441,7 @@ class BookingApi {
         'phone': phone,
         'website': '',
         if (eventId.isNotEmpty) 'event_id': eventId,
+        if (eventPackageId.isNotEmpty) 'event_package_id': eventPackageId,
       }),
     );
     final result = _decode(response);

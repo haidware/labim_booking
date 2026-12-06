@@ -286,6 +286,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   List<HotelRoom> _rooms = const [];
   Hotel? _selectedHotel;
   HotelEvent? _selectedEvent;
+  EventPremiumPackage? _selectedPackage;
   HotelRoom? _selectedRoom;
   BookingConfirmation? _confirmation;
   bool _loadingHotels = true;
@@ -396,10 +397,37 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             .toList();
       });
       final requestedHotel = Uri.base.queryParameters['hotel'];
+      final requestedEvent = Uri.base.queryParameters['event'];
+      final requestedPackage = Uri.base.queryParameters['package'];
       await _loadHotels(hotelSlug: requestedHotel ?? '');
       if (requestedHotel != null && requestedHotel.isNotEmpty) {
         final match = _hotels.where((hotel) => hotel.slug == requestedHotel);
-        if (match.isNotEmpty) await _openHotel(match.first);
+        if (match.isNotEmpty) {
+          if (requestedEvent != null && requestedEvent.isNotEmpty) {
+            final events = await _api.loadHotelEvents(
+              hotelSlug: match.first.slug,
+            );
+            HotelEvent? selectedEvent;
+            for (final event in events) {
+              if (event.id == requestedEvent) {
+                selectedEvent = event;
+                break;
+              }
+            }
+            if (selectedEvent == null) {
+              throw const BookingApiException(
+                'This event booking link is no longer available.',
+              );
+            }
+            await _openEventBooking(
+              match.first,
+              selectedEvent,
+              packageId: requestedPackage,
+            );
+          } else {
+            await _openHotel(match.first);
+          }
+        }
       }
       if (!_isApartmentPreview) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -430,6 +458,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       _hotelPage = 0;
       _selectedHotel = null;
       _selectedEvent = null;
+      _selectedPackage = null;
       _selectedRoom = null;
       _roomPage = 0;
       _selectedRoomType = null;
@@ -516,10 +545,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
-  Future<void> _openHotel(Hotel hotel, {HotelEvent? selectedEvent}) async {
+  Future<void> _openHotel(
+    Hotel hotel, {
+    HotelEvent? selectedEvent,
+    EventPremiumPackage? selectedPackage,
+  }) async {
     unawaited(_recordListingView(hotel));
     setState(() {
       _selectedEvent = selectedEvent;
+      _selectedPackage = selectedPackage;
       if (selectedEvent != null) {
         final today = DateTime.now();
         final todayDate = DateTime(today.year, today.month, today.day);
@@ -570,10 +604,57 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
         onBook: (event) {
           Navigator.of(dialogContext).pop();
-          unawaited(_openHotel(hotel, selectedEvent: event));
+          unawaited(_openEventBooking(hotel, event));
         },
       ),
     );
+  }
+
+  Future<void> _openEventBooking(
+    Hotel hotel,
+    HotelEvent event, {
+    String? packageId,
+  }) async {
+    if (event.premiumPackages.isEmpty) {
+      if (packageId != null && packageId.isNotEmpty) {
+        throw const BookingApiException(
+          'This premium package booking link is no longer available.',
+        );
+      }
+      await _openHotel(hotel, selectedEvent: event);
+      return;
+    }
+
+    EventPremiumPackage? selectedPackage;
+    if (packageId != null && packageId.isNotEmpty) {
+      for (final package in event.premiumPackages) {
+        if (package.id == packageId) {
+          selectedPackage = package;
+          break;
+        }
+      }
+      if (selectedPackage == null) {
+        throw const BookingApiException(
+          'This premium package booking link is no longer available.',
+        );
+      }
+    } else {
+      selectedPackage = await showDialog<EventPremiumPackage>(
+        context: context,
+        builder: (dialogContext) => _EventPremiumPackagesDialog(
+          hotelName: hotel.name,
+          event: event,
+          formatAmount: (amount) => _naira.format(amount),
+        ),
+      );
+    }
+    if (selectedPackage != null && mounted) {
+      await _openHotel(
+        hotel,
+        selectedEvent: event,
+        selectedPackage: selectedPackage,
+      );
+    }
   }
 
   Future<void> _recordListingView(Hotel hotel) async {
@@ -765,6 +846,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         email: _guestEmailController.text.trim(),
         phone: _guestPhoneController.text.trim(),
         eventId: _selectedEvent?.id ?? '',
+        eventPackageId: _selectedPackage?.id ?? '',
       );
       if (mounted) setState(() => _confirmation = confirmation);
       bookingDialogClosed = true;
@@ -947,6 +1029,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     setState(() {
       _selectedHotel = null;
       _selectedEvent = null;
+      _selectedPackage = null;
       _selectedRoom = null;
       _rooms = const [];
       _confirmation = null;
@@ -1925,15 +2008,48 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: const Color(0xFFC9E0E5)),
                     ),
-                    child: Text(
-                      'Event selected: ${_selectedEvent!.title}. '
-                      'Event booking rates apply only to this booking and '
-                      'only within ${_selectedEvent!.startDate} – '
-                      '${_selectedEvent!.endDate}.',
-                      style: const TextStyle(
-                        color: Color(0xFF245568),
-                        fontWeight: FontWeight.w600,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Event selected: ${_selectedEvent!.title}. '
+                          'Event booking rates apply only to this booking and '
+                          'only within ${_selectedEvent!.startDate} – '
+                          '${_selectedEvent!.endDate}.',
+                          style: const TextStyle(
+                            color: Color(0xFF245568),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (_selectedEvent!.description.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(_selectedEvent!.description),
+                        ],
+                        if (_selectedPackage != null) ...[
+                          const Divider(height: 22),
+                          Text(
+                            'Premium package: ${_selectedPackage!.name}',
+                            style: const TextStyle(
+                              color: Color(0xFF153D4C),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_selectedPackage!.description.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(_selectedPackage!.description),
+                          ],
+                          const SizedBox(height: 6),
+                          Text(
+                            'One event ticket: ${_naira.format(_selectedPackage!.ticketFee)}'
+                            ' · Partner fee: ${_naira.format(_selectedPackage!.partnerFee)}',
+                          ),
+                          for (final charge
+                              in _selectedPackage!.additionalCharges)
+                            Text(
+                              '${charge.name}: ${_naira.format(charge.amount)}',
+                            ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
@@ -2118,6 +2234,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 ),
               ),
             ],
+            if (!_isApartmentPreview &&
+                _selectedRoom != null &&
+                _selectedEvent != null) ...[
+              const SizedBox(height: 14),
+              _buildEventBookingQuote(),
+            ],
             const SizedBox(height: 20),
             if (_error != null) ...[
               _ErrorBanner(message: _error!),
@@ -2222,6 +2344,74 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildEventBookingQuote() {
+    final room = _selectedRoom!;
+    final package = _selectedPackage;
+    final nights = _checkOut.difference(_checkIn).inDays;
+    final roomSubtotal = room.rate * nights;
+    final ticketFee = package?.ticketFee ?? 0;
+    final partnerFee = package?.partnerFee ?? 0;
+    final additionalCharges =
+        package?.additionalCharges ?? const <EventPremiumCharge>[];
+    final total =
+        roomSubtotal +
+        ticketFee +
+        partnerFee +
+        additionalCharges.fold<int>(
+          0,
+          (subtotal, charge) => subtotal + charge.amount,
+        );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F6F7),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Event booking: ${_selectedEvent!.title}',
+            style: const TextStyle(
+              color: Color(0xFF153D4C),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (package != null) ...[
+            Text('Premium package: ${package.name}'),
+            _DetailRow(
+              label: 'Room ($nights nights)',
+              value: _naira.format(roomSubtotal),
+            ),
+            _DetailRow(
+              label: 'One event ticket',
+              value: _naira.format(ticketFee),
+            ),
+            _DetailRow(
+              label: 'Guaranteed partner fee',
+              value: _naira.format(partnerFee),
+            ),
+            for (final charge in additionalCharges)
+              _DetailRow(
+                label: charge.name,
+                value: _naira.format(charge.amount),
+              ),
+            const Divider(),
+            _DetailRow(
+              label: 'Estimated Paystack total',
+              value: _naira.format(total),
+              emphasized: true,
+            ),
+          ] else
+            Text(
+              'Room subtotal ($nights nights): ${_naira.format(roomSubtotal)}',
+            ),
+        ],
       ),
     );
   }
@@ -2337,6 +2527,53 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                         value:
                             '${_formatIsoDate(confirmation.checkIn)} – ${_formatIsoDate(confirmation.checkOut)}',
                       ),
+                      if (confirmation.eventTitle.isNotEmpty) ...[
+                        _DetailRow(
+                          label: 'Event',
+                          value: confirmation.eventTitle,
+                        ),
+                        if (confirmation.eventStartDate.isNotEmpty &&
+                            confirmation.eventEndDate.isNotEmpty)
+                          _DetailRow(
+                            label: 'Event dates',
+                            value:
+                                '${_formatIsoDate(confirmation.eventStartDate)} – '
+                                '${_formatIsoDate(confirmation.eventEndDate)}',
+                          ),
+                        if (confirmation.eventDescription.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(confirmation.eventDescription),
+                          ),
+                      ],
+                      if (confirmation.packageName.isNotEmpty) ...[
+                        _DetailRow(
+                          label: 'Premium package',
+                          value: confirmation.packageName,
+                        ),
+                        if (confirmation.packageDescription.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(confirmation.packageDescription),
+                          ),
+                        _DetailRow(
+                          label: 'Room subtotal',
+                          value: _naira.format(confirmation.roomSubtotal),
+                        ),
+                        _DetailRow(
+                          label: 'One event ticket',
+                          value: _naira.format(confirmation.ticketFee),
+                        ),
+                        _DetailRow(
+                          label: 'Guaranteed partner fee',
+                          value: _naira.format(confirmation.partnerFee),
+                        ),
+                        for (final charge in confirmation.additionalCharges)
+                          _DetailRow(
+                            label: charge.name,
+                            value: _naira.format(charge.amount),
+                          ),
+                      ],
                       _DetailRow(
                         label: 'Paystack total',
                         value: _naira.format(confirmation.amount),
@@ -2884,6 +3121,87 @@ class _HotelCard extends StatelessWidget {
   }
 }
 
+class _EventPremiumPackagesDialog extends StatelessWidget {
+  const _EventPremiumPackagesDialog({
+    required this.hotelName,
+    required this.event,
+    required this.formatAmount,
+  });
+
+  final String hotelName;
+  final HotelEvent event;
+  final String Function(num amount) formatAmount;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('${event.title} packages'),
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 520,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.65,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Choose a package for your booking at $hotelName.'),
+              const SizedBox(height: 12),
+              for (final package in event.premiumPackages)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          package.name,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        if (package.description.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(package.description),
+                        ],
+                        const SizedBox(height: 8),
+                        Text(
+                          'One event ticket: ${formatAmount(package.ticketFee)}',
+                        ),
+                        Text(
+                          'Guaranteed partner fee: ${formatAmount(package.partnerFee)}',
+                        ),
+                        for (final charge in package.additionalCharges)
+                          Text(
+                            '${charge.name}: ${formatAmount(charge.amount)}',
+                          ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: FilledButton(
+                            onPressed: () => Navigator.of(context).pop(package),
+                            child: const Text('Select package'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+      ],
+    );
+  }
+}
+
 class _HotelEventsDialog extends StatefulWidget {
   const _HotelEventsDialog({
     required this.hotelName,
@@ -3007,7 +3325,11 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
               FilledButton.icon(
                 onPressed: () => widget.onBook(event),
                 icon: const Icon(Icons.hotel_rounded),
-                label: const Text('Book event'),
+                label: Text(
+                  event.premiumPackages.isEmpty
+                      ? 'Book event'
+                      : 'Choose package',
+                ),
               ),
             ],
           ),

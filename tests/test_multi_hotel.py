@@ -1929,6 +1929,15 @@ class MultiHotelFlowTests(unittest.TestCase):
                 "end_date": event_end.isoformat(),
                 "selected_room_types": ["Standard Suite"],
                 "event_booking_rate_0": "42000",
+                "package_count": "1",
+                "packages[0][id]": "17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",
+                "packages[0][name]": "Premium Festival",
+                "packages[0][description]": "Includes event entry.",
+                "packages[0][ticket_fee]": "7000",
+                "packages[0][partner_fee]": "12000",
+                "packages[0][charge_count]": "1",
+                "packages[0][charges][0][name]": "Festival shuttle",
+                "packages[0][charges][0][amount]": "3000",
                 "is_active": "1",
             },
         )
@@ -1955,6 +1964,12 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(event_dashboard.status_code, 200)
         self.assertIn(b"Summer Festival", event_dashboard.data)
         self.assertIn(b'value="42000"', event_dashboard.data)
+        self.assertIn(b"Premium Festival booking link", event_dashboard.data)
+        self.assertIn(f"event={event_id}".encode(), event_dashboard.data)
+        self.assertIn(
+            b"package=17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",
+            event_dashboard.data,
+        )
         events_response = self.app_module.app.test_client().get(
             f"/api/public/hotels/{hotel_slug}/events"
         )
@@ -1962,6 +1977,14 @@ class MultiHotelFlowTests(unittest.TestCase):
         event_payload = events_response.get_json()["events"][0]
         self.assertEqual(event_payload["id"], event_id)
         self.assertEqual(event_payload["read_more_url"], "https://example.com/summer-festival")
+        self.assertEqual(
+            event_payload["premium_packages"][0]["id"],
+            "17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",
+        )
+        self.assertEqual(
+            event_payload["premium_packages"][0]["additional_charges"],
+            [{"name": "Festival shuttle", "amount": 3000}],
+        )
 
         guest = self.app_module.app.test_client()
         ordinary_rooms = guest.get(
@@ -2032,6 +2055,22 @@ class MultiHotelFlowTests(unittest.TestCase):
         )
         self.assertEqual(event_from_another_hotel.status_code, 400)
 
+        invalid_package_response = guest.post(
+            "/api/public/bookings",
+            json={
+                "hotel_id": hotel_id,
+                "hotel_slug": hotel_slug,
+                "room_number": "101",
+                "check_in": event_start.isoformat(),
+                "check_out": (event_end + timedelta(days=1)).isoformat(),
+                "guest_name": "Invalid Package Guest",
+                "email": "invalid-package@example.com",
+                "phone": "08000000000",
+                "event_id": event_id,
+                "event_package_id": "c1be472c-b2da-4a63-ae9a-b8a606cbff28",
+            },
+        )
+        self.assertEqual(invalid_package_response.status_code, 400)
         with patch.object(self.app_module, "send_reception_booking_email"):
             booking_response = guest.post(
                 "/api/public/bookings",
@@ -2045,17 +2084,33 @@ class MultiHotelFlowTests(unittest.TestCase):
                     "email": "event-guest@example.com",
                     "phone": "08000000000",
                     "event_id": event_id,
+                    "event_package_id": "17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",
                 },
             )
         self.assertEqual(booking_response.status_code, 201)
-        self.assertEqual(booking_response.get_json()["booking"]["amount"], 126000)
+        booking = booking_response.get_json()["booking"]
+        self.assertEqual(booking["amount"], 148000)
+        self.assertEqual(booking["event_title"], "Summer Festival")
+        self.assertEqual(booking["package_name"], "Premium Festival")
+        self.assertEqual(booking["ticket_quantity"], 1)
+        self.assertEqual(booking["room_subtotal"], 126000)
+        self.assertEqual(booking["ticket_fee"], 7000)
+        self.assertEqual(booking["partner_fee"], 12000)
+        self.assertEqual(
+            booking["additional_charges"],
+            [{"name": "Festival shuttle", "amount": 3000}],
+        )
         with self.app_module.app.app_context():
             reservation = self.app_module.get_db().execute(
-                """SELECT amount, event_id FROM reservations
+                """SELECT amount, event_id, event_package_json FROM reservations
                 WHERE guest_name = 'Event Guest'""",
             ).fetchone()
-            self.assertEqual(reservation["amount"], 126000)
+            self.assertEqual(reservation["amount"], 148000)
             self.assertEqual(reservation["event_id"], event_id)
+            self.assertEqual(
+                json.loads(reservation["event_package_json"])["ticket_quantity"],
+                1,
+            )
 
     def test_paystack_payment_requires_reception_approval_before_remittance(self):
         manager = self.app_module.app.test_client()

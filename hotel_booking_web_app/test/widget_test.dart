@@ -202,6 +202,28 @@ class _BookingFlowApi extends _EmptyBookingApi {
     endDate: '2099-06-12',
   );
 
+  static const premiumPackage = EventPremiumPackage(
+    id: 'package-1',
+    name: 'Festival Premium',
+    description: 'Includes festival entry.',
+    ticketFee: 7000,
+    partnerFee: 12000,
+    additionalCharges: [
+      EventPremiumCharge(name: 'Festival shuttle', amount: 3000),
+    ],
+  );
+
+  static const premiumEvent = HotelEvent(
+    id: 'event-1',
+    title: 'Test Festival',
+    description: 'Live music and local food.',
+    imageUrl: 'https://example.com/festival.jpg',
+    readMoreUrl: 'https://example.com/festival',
+    startDate: '2099-06-10',
+    endDate: '2099-06-12',
+    premiumPackages: [premiumPackage],
+  );
+
   @override
   Future<List<Hotel>> searchHotels({
     required String checkIn,
@@ -238,6 +260,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
     required String email,
     required String phone,
     String eventId = '',
+    String eventPackageId = '',
   }) async {
     final pendingBooking = bookingCompleter;
     if (pendingBooking != null) return pendingBooking.future;
@@ -288,6 +311,12 @@ class _BookingFlowApi extends _EmptyBookingApi {
   }
 }
 
+class _PremiumBookingFlowApi extends _BookingFlowApi {
+  @override
+  Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async =>
+      [_BookingFlowApi.premiumEvent];
+}
+
 class _AvailabilityConflictBookingApi extends _BookingFlowApi {
   int roomLoads = 0;
 
@@ -313,6 +342,7 @@ class _AvailabilityConflictBookingApi extends _BookingFlowApi {
     required String email,
     required String phone,
     String eventId = '',
+    String eventPackageId = '',
   }) async {
     throw const BookingApiException(
       'This room is no longer available for online booking.',
@@ -498,6 +528,38 @@ void main() {
       find.textContaining('Event selected: Test Festival'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('premium event booking requires a package selection', (
+    tester,
+  ) async {
+    final api = _PremiumBookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('View Events'));
+    await tester.tap(find.text('View Events'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Choose package'));
+    await tester.pumpAndSettle();
+    expect(find.text('Festival Premium'), findsOneWidget);
+    expect(find.text('One event ticket: ₦7,000'), findsOneWidget);
+    await tester.tap(find.text('Select package'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastLoadedEventId, 'event-1');
+    expect(find.text('Premium package: Festival Premium'), findsOneWidget);
+    expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
   });
 
   test('hotel JSON includes its description and photo gallery', () {
