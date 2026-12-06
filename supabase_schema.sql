@@ -29,7 +29,7 @@ create table if not exists public.reservations (
   check_out date not null,
   amount bigint not null check (amount >= 0),
   amount_paid bigint not null default 0 check (amount_paid >= 0),
-  payment_method text not null check (payment_method in ('Cash', 'POS', 'Transfer')),
+  payment_method text not null check (payment_method in ('Cash', 'POS', 'Transfer', 'Paystack')),
   payment_status text not null default 'pending' check (payment_status in ('pending', 'partial', 'paid')),
   status text not null default 'checked_in' check (status in ('booked', 'checked_in', 'checked_out', 'cancelled')),
   created_by uuid references auth.users(id),
