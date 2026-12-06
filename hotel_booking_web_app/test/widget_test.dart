@@ -519,7 +519,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('View Events'), findsNothing);
+    expect(find.text('View Events'), findsOneWidget);
+    await tester.ensureVisible(find.text('View Events'));
+    await tester.tap(find.text('View Events'));
+    await tester.pumpAndSettle();
+    expect(find.text('Test Festival'), findsOneWidget);
+    expect(find.text('Book event'), findsNothing);
+    expect(find.text('Choose package'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
     await tester.ensureVisible(find.text('Labim Hotel and Suite'));
     await tester.tap(find.text('Labim Hotel and Suite'));
     await tester.pumpAndSettle();

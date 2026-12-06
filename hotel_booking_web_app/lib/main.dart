@@ -646,6 +646,16 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
+  Future<void> _showHotelEvents(Hotel hotel) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => _HotelEventsDialog(
+        hotelName: hotel.name,
+        loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
+      ),
+    );
+  }
+
   Future<void> _recordListingView(Hotel hotel) async {
     try {
       await _api.recordListingView(
@@ -1651,6 +1661,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                             isApartmentPreview: _isApartmentPreview,
                             onTap: () => _openHotel(hotel),
                             onShare: () => _shareHotel(hotel),
+                            onViewEvents: () =>
+                                unawaited(_showHotelEvents(hotel)),
                           );
                         },
                       );
@@ -2864,6 +2876,7 @@ class _HotelCard extends StatelessWidget {
     required this.isApartmentPreview,
     required this.onTap,
     required this.onShare,
+    required this.onViewEvents,
   });
 
   final Hotel hotel;
@@ -2871,6 +2884,7 @@ class _HotelCard extends StatelessWidget {
   final bool isApartmentPreview;
   final VoidCallback onTap;
   final VoidCallback onShare;
+  final VoidCallback onViewEvents;
 
   @override
   Widget build(BuildContext context) {
@@ -2932,6 +2946,23 @@ class _HotelCard extends StatelessWidget {
                           ).textTheme.titleLarge?.copyWith(fontSize: 17),
                         ),
                       ),
+                      if (!isApartmentPreview) ...[
+                        const SizedBox(width: 4),
+                        TextButton.icon(
+                          onPressed: onViewEvents,
+                          icon: const Icon(Icons.event_available_rounded),
+                          label: const Text('View Events'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF17607A),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            textStyle: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 5),
@@ -3165,6 +3196,115 @@ class _EventPremiumPackagesDialog extends StatelessWidget {
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
+        ),
+      ],
+    );
+  }
+}
+
+class _HotelEventsDialog extends StatefulWidget {
+  const _HotelEventsDialog({required this.hotelName, required this.loadEvents});
+
+  final String hotelName;
+  final Future<List<HotelEvent>> Function() loadEvents;
+
+  @override
+  State<_HotelEventsDialog> createState() => _HotelEventsDialogState();
+}
+
+class _HotelEventsDialogState extends State<_HotelEventsDialog> {
+  late final Future<List<HotelEvent>> _eventsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _eventsFuture = widget.loadEvents();
+  }
+
+  String _formatEventDates(HotelEvent event) {
+    final start = DateTime.tryParse(event.startDate);
+    final end = DateTime.tryParse(event.endDate);
+    if (start == null || end == null) return '';
+    final formatter = DateFormat('d MMM yyyy');
+    return start == end
+        ? formatter.format(start)
+        : '${formatter.format(start)} – ${formatter.format(end)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('${widget.hotelName} events'),
+      content: SizedBox(
+        width: 520,
+        height: MediaQuery.sizeOf(context).height * 0.55,
+        child: FutureBuilder<List<HotelEvent>>(
+          future: _eventsFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              final message = snapshot.error is BookingApiException
+                  ? (snapshot.error as BookingApiException).message
+                  : 'Could not load hotel events. Please try again.';
+              return _EmptyPanel(
+                icon: Icons.event_busy_rounded,
+                title: 'Events are unavailable',
+                detail: message,
+              );
+            }
+            final events = snapshot.data ?? const <HotelEvent>[];
+            if (events.isEmpty) {
+              return const _EmptyPanel(
+                icon: Icons.event_busy_rounded,
+                title: 'No upcoming events',
+                detail: 'Check back later for events at this hotel.',
+              );
+            }
+            return ListView.separated(
+              itemCount: events.length,
+              separatorBuilder: (context, index) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final event = events[index];
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          event.title,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        if (_formatEventDates(event).isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(_formatEventDates(event)),
+                        ],
+                        if (event.description.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(event.description),
+                        ],
+                        if (event.premiumPackages.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Premium packages: ${event.premiumPackages.map((package) => package.name).join(', ')}',
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
         ),
       ],
     );
