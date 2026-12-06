@@ -138,11 +138,7 @@ class BookingConfirmation {
     required this.checkIn,
     required this.checkOut,
     required this.amount,
-    required this.bankName,
-    required this.accountName,
-    required this.accountNumber,
-    required this.holdExpiresAt,
-    required this.whatsappHandoffUrl,
+    required this.checkoutUrl,
     required this.emailNotificationSent,
     required this.pushToken,
     required this.pushPublicKey,
@@ -157,11 +153,7 @@ class BookingConfirmation {
       checkIn: json['check_in']?.toString() ?? '',
       checkOut: json['check_out']?.toString() ?? '',
       amount: (json['amount'] as num?)?.toDouble() ?? 0,
-      bankName: json['bank_name']?.toString() ?? '',
-      accountName: json['account_name']?.toString() ?? '',
-      accountNumber: json['account_number']?.toString() ?? '',
-      holdExpiresAt: json['hold_expires_at']?.toString() ?? '',
-      whatsappHandoffUrl: json['whatsapp_handoff_url']?.toString() ?? '',
+      checkoutUrl: json['checkout_url']?.toString() ?? '',
       emailNotificationSent: json['email_notification_sent'] == true,
       pushToken: json['push_token']?.toString() ?? '',
       pushPublicKey: json['push_public_key']?.toString() ?? '',
@@ -175,11 +167,7 @@ class BookingConfirmation {
   final String checkIn;
   final String checkOut;
   final double amount;
-  final String bankName;
-  final String accountName;
-  final String accountNumber;
-  final String holdExpiresAt;
-  final String whatsappHandoffUrl;
+  final String checkoutUrl;
   final bool emailNotificationSent;
   final String pushToken;
   final String pushPublicKey;
@@ -322,29 +310,6 @@ class BookingApi {
     return BookingConfirmation.fromJson(
       result['booking'] as Map<String, dynamic>? ?? const {},
     );
-  }
-
-  Future<String> reportPayment({
-    required BookingConfirmation confirmation,
-    required String payerAccountName,
-    required String payerAccountNumber,
-  }) async {
-    final response = await _client.post(
-      Uri.parse(confirmation.whatsappHandoffUrl),
-      headers: const {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'payer_account_name': payerAccountName,
-        'payer_account_number': payerAccountNumber,
-      }),
-    );
-    final result = _decode(response);
-    final whatsappUrl = result['whatsapp_url']?.toString() ?? '';
-    if (whatsappUrl.isEmpty) {
-      throw const BookingApiException(
-        'The payment report was recorded, but the WhatsApp link is unavailable.',
-      );
-    }
-    return whatsappUrl;
   }
 
   Future<Map<String, dynamic>> savePushSubscription({

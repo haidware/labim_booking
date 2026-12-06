@@ -33,6 +33,34 @@ class MultiHotelFlowTests(unittest.TestCase):
         cls.app_module.SUPABASE_ENABLED = False
         cls.app_module.app.config.update(TESTING=True)
 
+        def fake_paystack_request(path, method="GET", payload=None):
+            if path == "/transaction/initialize":
+                return {
+                    "authorization_url": (
+                        "https://checkout.paystack.com/test-payment"
+                    ),
+                }
+            if path.startswith("/transaction/verify/"):
+                reference = path.rsplit("/", 1)[-1]
+                with cls.app_module.app.app_context():
+                    payment = cls.app_module.get_db().execute(
+                        """SELECT amount FROM hotel_booking_payments
+                        WHERE reference = ?""",
+                        (reference,),
+                    ).fetchone()
+                if not payment:
+                    raise ValueError("Unknown test payment reference.")
+                return {
+                    "id": int(reference.rsplit("-", 1)[-1][:12], 16),
+                    "status": "success",
+                    "reference": reference,
+                    "amount": payment["amount"],
+                    "currency": "NGN",
+                }
+            raise AssertionError(f"Unexpected Paystack request: {path}")
+
+        cls.app_module.paystack_request = fake_paystack_request
+
     @classmethod
     def tearDownClass(cls):
         sys.modules.pop("multi_hotel_test_app", None)
@@ -1212,14 +1240,14 @@ class MultiHotelFlowTests(unittest.TestCase):
         booking_result = response.get_json()["booking"]
         self.assertEqual(booking_result["hotel_name"], "Flutter API Hotel")
         self.assertEqual(booking_result["amount"], 75000)
-        self.assertEqual(booking_result["bank_name"], "API Suite Bank")
+        self.assertTrue(
+            booking_result["checkout_url"].startswith(
+                "https://checkout.paystack.com/"
+            )
+        )
         self.assertTrue(booking_result["push_token"])
         self.assertIn("push_public_key", booking_result)
-        self.assertIn(
-            "/api/public/whatsapp-handoff?token=",
-            booking_result["whatsapp_handoff_url"],
-        )
-        self.assertNotIn("whatsapp_url", booking_result)
+        self.assertNotIn("bank_name", booking_result)
         with patch.object(self.app_module, "send_reception_booking_email"):
             unavailable_date_response = guest.post(
                 "/api/public/bookings",
@@ -1290,40 +1318,34 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(pending_status.status_code, 200)
         self.assertFalse(pending_status.get_json()["booking_approved"])
         self.assertEqual(pending_status.get_json()["status"], "pending")
+        self.assertFalse(pending_status.get_json()["payment_received"])
         self.assertFalse(pending_status.get_json()["receipt_url"])
-        handoff_url = urlparse(booking_result["whatsapp_handoff_url"])
-        handoff_response = guest.post(
-            handoff_url.path + "?" + handoff_url.query,
-            json={
-                "payer_account_name": "Flutter Sender",
-                "payer_account_number": "1234567890",
-            },
+        with patch.dict(
+            "os.environ", {"HAIDWARE_CONTROLLER_WHATSAPP": "+2348012345678"}
+        ):
+            with self.app_module.app.app_context():
+                payment_reference = self.app_module.hotel_booking_payment_for_reservation(
+                    booking_result["reference"], hotel_id
+                )["reference"]
+            payment = self.app_module.app.test_client().get(
+                "/paystack/hotel-booking/callback",
+                query_string={"reference": payment_reference},
+            )
+            self.assertEqual(payment.status_code, 302)
+            self.assertIn(
+                "/booking/payment-return",
+                payment.headers["Location"],
+            )
+            paid_status = guest.get(
+                "/api/public/booking-status",
+                query_string={"token": booking_result["push_token"]},
+            )
+        self.assertTrue(paid_status.get_json()["payment_received"])
+        self.assertTrue(
+            paid_status.get_json()["controller_whatsapp_url"].startswith(
+                "https://wa.me/2348012345678?"
+            )
         )
-        self.assertEqual(handoff_response.status_code, 200)
-        whatsapp_url = handoff_response.get_json()["whatsapp_url"]
-        self.assertTrue(whatsapp_url.startswith("https://wa.me/"))
-        whatsapp_message = parse_qs(urlparse(whatsapp_url).query)["text"][0]
-        self.assertIn("Booking reference:", whatsapp_message)
-        self.assertIn("Flutter API Hotel", whatsapp_message)
-        self.assertIn("Flutter Guest", whatsapp_message)
-        self.assertIn("API Suite (", whatsapp_message)
-        self.assertIn("Sender account name: Flutter Sender", whatsapp_message)
-        self.assertIn("Sender account number: 1234567890", whatsapp_message)
-        self.assertIn("Amount reported paid: NGN 75,000", whatsapp_message)
-        self.assertIn("verify the payment against the bank statement", whatsapp_message)
-        with self.app_module.app.app_context():
-            event = self.app_module.get_db().execute(
-                """SELECT hotel_id, payer_account_name, payer_account_number,
-                amount, status, message_text FROM whatsapp_handoff_events
-                WHERE reservation_id = ?""",
-                (booking_result["reference"],),
-            ).fetchone()
-            self.assertEqual(event["hotel_id"], hotel_id)
-            self.assertEqual(event["payer_account_name"], "Flutter Sender")
-            self.assertEqual(event["payer_account_number"], "1234567890")
-            self.assertEqual(event["amount"], 75000)
-            self.assertEqual(event["status"], "payment_reported")
-            self.assertEqual(event["message_text"], whatsapp_message)
 
         with (
             patch.object(self.app_module, "VAPID_PUBLIC_KEY", "test-public-key"),
@@ -1699,7 +1721,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             current_session["user_role"] = "controller"
         dashboard = controller.get("/commandcenter")
         self.assertEqual(dashboard.status_code, 200)
-        self.assertIn(b"Hotel booking discounts", dashboard.data)
+        self.assertIn(b"Hotel booking pricing", dashboard.data)
         with controller.session_transaction() as current_session:
             csrf_token = current_session["controller_csrf_token"]
 
@@ -1803,6 +1825,188 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()["discount_cancelled_at"]
             self.assertIsNotNone(cancelled_at)
 
+    def test_controller_flat_rate_applies_only_to_selected_room_categories(self):
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager, "Flat Rate Test Hotel", "flat-rate",
+            "1 Main Road", "Lagos", "Lagos",
+        )
+        self.configure_online_booking(manager, hotel_id, "Standard Suite", 50000)
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.execute(
+                "UPDATE rooms SET status = 'available' WHERE hotel_id = ? AND number = '101'",
+                (hotel_id,),
+            )
+            db.commit()
+
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+        dashboard = controller.get("/commandcenter")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"Standard Suite", dashboard.data)
+        with controller.session_transaction() as current_session:
+            csrf_token = current_session["controller_csrf_token"]
+
+        response = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/flat-rates",
+            data={
+                "csrf_token": csrf_token,
+                "selected_room_types": ["Standard Suite"],
+                "nightly_rate_0": "42000",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        check_in = date.today() + timedelta(days=4)
+        check_out = check_in + timedelta(days=1)
+        with self.app_module.app.app_context():
+            hotel_slug = self.app_module.hotel_details(hotel_id)["slug"]
+        rooms = self.app_module.app.test_client().get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": check_in.isoformat(),
+                "check_out": check_out.isoformat(),
+            },
+        )
+        self.assertEqual(rooms.status_code, 200)
+        room = rooms.get_json()["rooms"][0]
+        self.assertEqual(room["original_rate"], 50000)
+        self.assertEqual(room["rate"], 42000)
+        self.assertEqual(room["discount_percent"], 0)
+        with self.app_module.app.app_context():
+            hotel = self.app_module.get_db().execute(
+                "SELECT pricing_mode FROM hotels WHERE id = ?", (hotel_id,)
+            ).fetchone()
+            self.assertEqual(hotel["pricing_mode"], "flat_rate")
+
+    def test_paystack_payment_requires_reception_approval_before_remittance(self):
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager, "Paystack Approval Hotel", "paystack-approval",
+            "1 Main Road", "Lagos", "Lagos",
+        )
+        self.configure_online_booking(manager, hotel_id, "Paystack Suite", 64000)
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.execute(
+                "UPDATE rooms SET status = 'available' WHERE hotel_id = ? AND number = '101'",
+                (hotel_id,),
+            )
+            db.commit()
+            hotel_slug = self.app_module.hotel_details(hotel_id)["slug"]
+
+        guest = self.app_module.app.test_client()
+        check_in = (date.today() + timedelta(days=5)).isoformat()
+        check_out = (date.today() + timedelta(days=7)).isoformat()
+        with patch.object(self.app_module, "send_reception_booking_email"):
+            created = guest.post("/api/public/bookings", json={
+                "hotel_id": hotel_id,
+                "hotel_slug": hotel_slug,
+                "room_number": "101",
+                "check_in": check_in,
+                "check_out": check_out,
+                "guest_name": "Paystack Guest",
+                "email": "paystack-guest@example.com",
+                "phone": "08000000000",
+            })
+        self.assertEqual(created.status_code, 201)
+        booking = created.get_json()["booking"]
+        self.assertEqual(booking["amount"], 128000)
+        with self.app_module.app.app_context():
+            payment = self.app_module.hotel_booking_payment_for_reservation(
+                booking["reference"], hotel_id
+            )
+
+        reception = self.app_module.app.test_client()
+        reception.post("/login/reception", data={
+            "username": "reception-paystack-approval",
+            "password": "ReceptionPass123!",
+        })
+        unverified = reception.post(
+            f"/online-bookings/{booking['reference']}/confirm"
+        )
+        self.assertEqual(unverified.status_code, 302)
+        with self.app_module.app.app_context():
+            reservation = self.app_module.get_db().execute(
+                "SELECT status, payment_status FROM reservations WHERE id = ?",
+                (booking["reference"],),
+            ).fetchone()
+            self.assertEqual(reservation["status"], "pending_payment")
+            self.assertEqual(reservation["payment_status"], "pending")
+
+        with patch.dict(
+            "os.environ", {"HAIDWARE_CONTROLLER_WHATSAPP": "+2348012345678"}
+        ):
+            callback = guest.get(
+                "/paystack/hotel-booking/callback",
+                query_string={"reference": payment["reference"]},
+            )
+            self.assertEqual(callback.status_code, 302)
+            guest.get(
+                "/paystack/hotel-booking/callback",
+                query_string={"reference": payment["reference"]},
+            )
+            status = guest.get(
+                "/api/public/booking-status",
+                query_string={"token": booking["push_token"]},
+            ).get_json()
+        self.assertTrue(status["payment_received"])
+        message = parse_qs(
+            urlparse(status["controller_whatsapp_url"]).query
+        )["text"][0]
+        self.assertIn("Paystack payment confirmed", message)
+        self.assertIn("Paystack Guest", message)
+
+        approved = reception.post(
+            f"/online-bookings/{booking['reference']}/confirm"
+        )
+        self.assertEqual(approved.status_code, 302)
+        with self.app_module.app.app_context():
+            payments = self.app_module.get_db().execute(
+                """SELECT method, amount FROM payments
+                WHERE reservation_id = ?""",
+                (booking["reference"],),
+            ).fetchall()
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status FROM hotel_booking_payments
+                WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()["payout_status"]
+            self.assertEqual(len(payments), 1)
+            self.assertEqual(payments[0]["method"], "Paystack")
+            self.assertEqual(payments[0]["amount"], 128000)
+            self.assertEqual(payout_state, "awaiting_remittance")
+
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+            current_session["username"] = "Haidware Controller"
+            current_session["controller_csrf_token"] = "remit-token"
+        dashboard = controller.get("/commandcenter")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"Paystack Approval Hotel", dashboard.data)
+        remittance = controller.post(
+            f"/commandcenter/hotel-payments/{payment['reference']}/remit",
+            data={"csrf_token": "remit-token"},
+        )
+        self.assertEqual(remittance.status_code, 303)
+        self.assertTrue(remittance.headers["Location"].startswith("https://wa.me/"))
+        manager_message = parse_qs(
+            urlparse(remittance.headers["Location"]).query
+        )["text"][0]
+        self.assertIn("payment remittance confirmation", manager_message)
+        self.assertIn("Paystack Suite Bank", manager_message)
+        with self.app_module.app.app_context():
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status, remitted_by, remitted_at
+                FROM hotel_booking_payments WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()
+            self.assertEqual(payout_state["payout_status"], "remitted")
+            self.assertEqual(payout_state["remitted_by"], "Haidware Controller")
+            self.assertIsNotNone(payout_state["remitted_at"])
+
     def test_whatsapp_handoff_command_center_is_controller_only(self):
         manager = self.app_module.app.test_client()
         hotel_id = self.register_hotel(
@@ -1842,76 +2046,23 @@ class MultiHotelFlowTests(unittest.TestCase):
             )
         self.assertEqual(booking_response.status_code, 201)
         booking = booking_response.get_json()["booking"]
-        self.assertIn(
-            "/api/public/whatsapp-handoff?token=",
-            booking["whatsapp_handoff_url"],
-        )
-        handoff_url = urlparse(booking["whatsapp_handoff_url"])
-
-        invalid_response = guest.post(
-            handoff_url.path + "?token=invalid-token",
-            json={
-                "payer_account_name": "Handoff Sender",
-                "payer_account_number": "1234567890",
-            },
-        )
-        self.assertEqual(invalid_response.status_code, 403)
-        with self.app_module.app.app_context():
-            self.assertEqual(
-                self.app_module.get_db().execute(
-                    """SELECT COUNT(*) FROM whatsapp_handoff_events
-                    WHERE reservation_id = ?""",
-                    (booking["reference"],),
-                ).fetchone()[0],
-                0,
-            )
-
-        missing_details = guest.post(
-            handoff_url.path + "?" + handoff_url.query,
-            json={
-                "payer_account_name": "",
-                "payer_account_number": "1234567890",
-            },
-        )
-        self.assertEqual(missing_details.status_code, 400)
-        invalid_account_number = guest.post(
-            handoff_url.path + "?" + handoff_url.query,
-            json={
-                "payer_account_name": "Handoff Sender",
-                "payer_account_number": "12345",
-            },
-        )
-        self.assertEqual(invalid_account_number.status_code, 400)
-        with self.app_module.app.app_context():
-            self.assertEqual(
-                self.app_module.get_db().execute(
-                    """SELECT COUNT(*) FROM whatsapp_handoff_events
-                    WHERE reservation_id = ?""",
-                    (booking["reference"],),
-                ).fetchone()[0],
-                0,
-            )
+        self.assertTrue(booking["checkout_url"].startswith(
+            "https://checkout.paystack.com/"
+        ))
         handoff_response = guest.post(
-            handoff_url.path + "?" + handoff_url.query,
+            "/api/public/whatsapp-handoff?token=legacy",
             json={
                 "payer_account_name": "Handoff Sender",
                 "payer_account_number": "1234567890",
             },
         )
-        self.assertEqual(handoff_response.status_code, 200)
-        whatsapp_url = handoff_response.get_json()["whatsapp_url"]
-        self.assertTrue(whatsapp_url.startswith("https://wa.me/"))
-        message = parse_qs(urlparse(whatsapp_url).query)["text"][0]
-        self.assertIn("Sender account name: Handoff Sender", message)
+        self.assertEqual(handoff_response.status_code, 410)
         with self.app_module.app.app_context():
-            event = self.app_module.get_db().execute(
-                """SELECT hotel_id, amount, status FROM whatsapp_handoff_events
+            self.assertEqual(self.app_module.get_db().execute(
+                """SELECT COUNT(*) FROM whatsapp_handoff_events
                 WHERE reservation_id = ?""",
                 (booking["reference"],),
-            ).fetchone()
-            self.assertEqual(event["hotel_id"], hotel_id)
-            self.assertEqual(event["amount"], 75000)
-            self.assertEqual(event["status"], "payment_reported")
+            ).fetchone()[0], 0)
             self.app_module.get_db().execute(
                 """INSERT INTO whatsapp_handoff_events
                 (hotel_id, reservation_id, hotel_name, guest_name, message_text,
@@ -1981,9 +2132,7 @@ class MultiHotelFlowTests(unittest.TestCase):
                 f"HOTEL-{hotel_number:04d}".encode(), controller_center.data
             )
             self.assertIn(b"Handoff Test Hotel", controller_center.data)
-            self.assertIn(message.encode(), controller_center.data)
-            self.assertIn(b"Sender account name", controller_center.data)
-            self.assertIn(b"Payment reported", controller_center.data)
+            self.assertIn(b"Paystack hotel payments and remittances", controller_center.data)
             self.assertIn(b"Other Hotel", controller_center.data)
             self.assertIn(b"private other message", controller_center.data)
             self.assertIn(
@@ -2002,7 +2151,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             )
             self.assertEqual(selected_hotel_reports.status_code, 200)
             self.assertIn(b"Guest payment reports", selected_hotel_reports.data)
-            self.assertIn(b"Handoff Sender", selected_hotel_reports.data)
+            self.assertIn(b"No guest payment reports", selected_hotel_reports.data)
             self.assertNotIn(b"private other message", selected_hotel_reports.data)
             self.assertIn(b"Show all hotels", selected_hotel_reports.data)
             unknown_hotel_reports = controller.get(
@@ -2019,8 +2168,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             )
             self.assertEqual(monthly_export.status_code, 200)
             self.assertIn(b"Sender account name", monthly_export.data)
-            self.assertIn(b"Handoff Sender", monthly_export.data)
-            self.assertIn(b"75000", monthly_export.data)
+            self.assertIn(b"private other message", monthly_export.data)
             selected_export = controller.get(
                 "/commandcenter/payment-reports.csv",
                 query_string={
@@ -2029,7 +2177,7 @@ class MultiHotelFlowTests(unittest.TestCase):
                 },
             )
             self.assertEqual(selected_export.status_code, 200)
-            self.assertIn(b"Handoff Sender", selected_export.data)
+            self.assertIn(b"Reported at,Hotel,Booking reference", selected_export.data)
             self.assertNotIn(b"private other message", selected_export.data)
             self.assertNotIn(b"Operational Overview", controller_center.data)
             self.assertNotIn(b"Director Dashboard", controller_center.data)
@@ -2594,37 +2742,9 @@ class MultiHotelFlowTests(unittest.TestCase):
         confirmation = guest.get("/booking/confirmation")
         self.assertEqual(confirmation.status_code, 200)
         self.assertIn(b"Other Test Hotel", confirmation.data)
-        self.assertIn(b"Suite Bank", confirmation.data)
+        self.assertIn(b"Paystack", confirmation.data)
         self.assertIn(b"notification has been emailed", confirmation.data)
-        self.assertIn(
-            b"/api/public/whatsapp-handoff?token=",
-            confirmation.data,
-        )
-        self.assertIn(b"payer_account_name", confirmation.data)
-        self.assertIn(b"payer_account_number", confirmation.data)
-        self.assertIn(b"required", confirmation.data)
-        with guest.session_transaction() as guest_session:
-            payment_handoff_url = urlparse(
-                guest_session["online_booking_confirmation"][
-                    "whatsapp_handoff_url"
-                ]
-            )
-        payment_report = guest.post(
-            payment_handoff_url.path + "?" + payment_handoff_url.query,
-            data={
-                "payer_account_name": "Guest Two Sender",
-                "payer_account_number": "0987654321",
-            },
-        )
-        self.assertEqual(payment_report.status_code, 302)
-        self.assertTrue(
-            payment_report.headers["Location"].startswith("https://wa.me/")
-        )
-        payment_message = parse_qs(
-            urlparse(payment_report.headers["Location"]).query
-        )["text"][0]
-        self.assertIn("Sender account name: Guest Two Sender", payment_message)
-        self.assertIn("Sender account number: 0987654321", payment_message)
+        self.assertIn(b"checkout.paystack.com", confirmation.data)
 
         with self.app_module.app.app_context():
             booking = self.app_module.get_db().execute(
@@ -2639,17 +2759,31 @@ class MultiHotelFlowTests(unittest.TestCase):
                 ).fetchone()["hotel_id"],
                 hotel_two_id,
             )
-            report = self.app_module.get_db().execute(
-                """SELECT hotel_id, payer_account_name, payer_account_number,
-                amount, status FROM whatsapp_handoff_events
-                WHERE reservation_id = ?""",
+            booking_payment = self.app_module.get_db().execute(
+                """SELECT reference, amount, status, payout_status
+                FROM hotel_booking_payments WHERE reservation_id = ?""",
                 (booking["id"],),
             ).fetchone()
-            self.assertEqual(report["hotel_id"], hotel_two_id)
-            self.assertEqual(report["payer_account_name"], "Guest Two Sender")
-            self.assertEqual(report["payer_account_number"], "0987654321")
-            self.assertEqual(report["amount"], 90000)
-            self.assertEqual(report["status"], "payment_reported")
+            self.assertEqual(booking_payment["amount"], 9000000)
+            self.assertEqual(booking_payment["status"], "pending")
+        with patch.dict(
+            "os.environ", {"HAIDWARE_CONTROLLER_WHATSAPP": "+2348012345678"}
+        ):
+            payment_return = guest.get(
+                "/paystack/hotel-booking/callback",
+                query_string={"reference": booking_payment["reference"]},
+            )
+        self.assertEqual(payment_return.status_code, 302)
+        payment_status = guest.get(
+            "/api/public/booking-status",
+            query_string={
+                "token": self.app_module.booking_push_token(
+                    booking["id"], hotel_two_id
+                ),
+            },
+        )
+        self.assertTrue(payment_status.get_json()["payment_received"])
+        self.assertFalse(payment_status.get_json()["booking_approved"])
 
         response = reception.post(
             f"/online-bookings/{booking['id']}/confirm"

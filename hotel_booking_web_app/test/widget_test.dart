@@ -153,6 +153,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
   String? savedPushToken;
   String? savedPushSubscription;
   bool bookingApproved = false;
+  bool paymentReceived = false;
   Completer<BookingConfirmation>? bookingCompleter;
 
   @override
@@ -228,24 +229,12 @@ class _BookingFlowApi extends _EmptyBookingApi {
       checkIn: checkIn,
       checkOut: checkOut,
       amount: room.rate,
-      bankName: 'Test Bank',
-      accountName: 'Labim Hotel',
-      accountNumber: '0123456789',
-      holdExpiresAt: '2026-10-22T14:30:00',
-      whatsappHandoffUrl:
-          'https://example.com/api/public/whatsapp-handoff?token=test',
+      checkoutUrl: 'https://checkout.paystack.com/test-payment',
       emailNotificationSent: true,
       pushToken: 'signed-push-token',
       pushPublicKey: 'test-vapid-public-key',
     );
   }
-
-  @override
-  Future<String> reportPayment({
-    required BookingConfirmation confirmation,
-    required String payerAccountName,
-    required String payerAccountNumber,
-  }) async => 'https://wa.me/2348000000000?text=payment';
 
   @override
   Future<Map<String, dynamic>> savePushSubscription({
@@ -267,6 +256,10 @@ class _BookingFlowApi extends _EmptyBookingApi {
     return {
       'status': bookingApproved ? 'approved' : 'pending',
       'booking_approved': bookingApproved,
+      'payment_received': paymentReceived,
+      'controller_whatsapp_url': paymentReceived
+          ? 'https://wa.me/2348000000000?text=payment'
+          : '',
       'notification_sent': bookingApproved,
       'receipt_url': bookingApproved
           ? 'https://example.com/booking/receipt?token=approved'
@@ -567,9 +560,9 @@ void main() {
     );
     await tester.enterText(find.byType(TextFormField).at(2), '08000000000');
     await tester.ensureVisible(
-      find.text('Request booking and get payment details'),
+      find.text('Request booking and pay with Paystack'),
     );
-    await tester.tap(find.text('Request booking and get payment details'));
+    await tester.tap(find.text('Request booking and pay with Paystack'));
     await tester.pumpAndSettle();
 
     expect(find.byType(Dialog), findsNothing);
@@ -716,12 +709,11 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('Pay securely through Paystack.'), findsOneWidget);
     expect(
-      find.text('Pay to the hotel’s approved bank account.'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining('Confirm your payment with hotel staff on WhatsApp'),
+      find.textContaining(
+        'Reception approves your booking after Paystack verifies payment.',
+      ),
       findsOneWidget,
     );
     expect(
@@ -1533,7 +1525,7 @@ void main() {
   });
 
   testWidgets(
-    'booking ends with bank instructions and payment WhatsApp handoff',
+    'booking opens Paystack and waits for payment and Reception approval',
     (tester) async {
       tester.view.physicalSize = const Size(360, 800);
       tester.view.devicePixelRatio = 1;
@@ -1611,11 +1603,11 @@ void main() {
       await tester.enterText(find.byType(TextFormField).at(2), '08000000000');
       expect(tester.takeException(), isNull);
       await tester.ensureVisible(
-        find.text('Request booking and get payment details'),
+        find.text('Request booking and pay with Paystack'),
       );
       final pendingBooking = Completer<BookingConfirmation>();
       api.bookingCompleter = pendingBooking;
-      await tester.tap(find.text('Request booking and get payment details'));
+      await tester.tap(find.text('Request booking and pay with Paystack'));
       await tester.pump();
       expect(find.text('Submitting booking request…'), findsOneWidget);
       pendingBooking.completeError(
@@ -1632,37 +1624,41 @@ void main() {
       expect(tester.takeException(), isNull);
 
       api.bookingCompleter = null;
-      await tester.tap(find.text('Request booking and get payment details'));
+      await tester.tap(find.text('Request booking and pay with Paystack'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      expect(find.text('Bank transfer details'), findsOneWidget);
+      expect(whatsappLaunchCount, 1);
+      expect(find.text('Please wait for your booking receipt'), findsOneWidget);
+      expect(
+        find.text('Awaiting Paystack payment confirmation'),
+        findsOneWidget,
+      );
       expect(find.text('Booking notifications'), findsOneWidget);
       expect(api.savedPushToken, isNull);
       expect(
-        find.textContaining('Your payment report will be saved'),
+        find.textContaining('waiting for Paystack to verify your payment'),
         findsOneWidget,
       );
-      expect(find.text('Sender’s bank account name'), findsOneWidget);
-      expect(find.text('Sender’s bank account number'), findsOneWidget);
-      expect(find.text('Confirm payment on WhatsApp'), findsOneWidget);
-      await tester.enterText(find.byType(TextFormField).first, 'Guest Name');
-      await tester.enterText(find.byType(TextFormField).last, '0987654321');
-      await tester.ensureVisible(find.text('Confirm payment on WhatsApp'));
-      await tester.tap(find.text('Confirm payment on WhatsApp'));
+      api.paymentReceived = true;
+      await tester.pump(const Duration(seconds: 15));
       await tester.pumpAndSettle();
-      expect(whatsappLaunchCount, 1);
-      expect(find.text('Please wait for your booking receipt'), findsOneWidget);
-      expect(find.text('42'), findsOneWidget);
-      expect(find.text('Waiting for Reception approval'), findsOneWidget);
       expect(
-        find.textContaining('WhatsApp does not send the message automatically'),
+        find.textContaining('Paystack confirmed your payment'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('tap Send to contact Reception'),
+        find.text('Send payment confirmation to Haidware Controller'),
         findsOneWidget,
       );
+      await tester.ensureVisible(
+        find.text('Send payment confirmation to Haidware Controller'),
+      );
+      await tester.tap(
+        find.text('Send payment confirmation to Haidware Controller'),
+      );
+      await tester.pumpAndSettle();
+      expect(whatsappLaunchCount, 2);
       expect(
         find.text('Enable notifications for this booking'),
         findsOneWidget,
@@ -1693,7 +1689,10 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Confirm payment on WhatsApp'), findsNothing);
+      expect(
+        find.text('Send payment confirmation to Haidware Controller'),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
     },
   );

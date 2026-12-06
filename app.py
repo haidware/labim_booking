@@ -340,34 +340,104 @@ def hotel_photo_paths(hotel):
 
 def command_center_hotels():
     if SUPABASE_ENABLED:
-        return get_supabase_admin().table("hotels").select(
+        hotels = get_supabase_admin().table("hotels").select(
             "id, hotel_number, name, city, state, discount_percent, "
-            "discount_start_date, discount_end_date, discount_cancelled_at"
+            "discount_start_date, discount_end_date, discount_cancelled_at, "
+            "pricing_mode"
         ).order("hotel_number").execute().data
-    rows = get_db().execute(
+    else:
+        rows = get_db().execute(
         """SELECT id, hotel_number, name, city, state, discount_percent,
-        discount_start_date, discount_end_date, discount_cancelled_at
+        discount_start_date, discount_end_date, discount_cancelled_at,
+        pricing_mode
         FROM hotels ORDER BY hotel_number"""
+        ).fetchall()
+        hotels = [dict(row) for row in rows]
+    for hotel in hotels:
+        hotel["pricing_mode"] = hotel.get("pricing_mode") or "discount"
+        hotel["room_categories"] = hotel_room_categories(hotel["id"])
+        hotel["flat_rates"] = hotel_flat_rates(hotel["id"])
+    return hotels
+
+
+def hotel_room_categories(hotel_id):
+    if SUPABASE_ENABLED:
+        rows = get_supabase_admin().table("rooms").select(
+            "name"
+        ).eq("hotel_id", hotel_id).order("name").execute().data
+        categories = {form_text(row.get("name")) for row in rows}
+    else:
+        rows = get_db().execute(
+            "SELECT DISTINCT name FROM rooms WHERE hotel_id = ? ORDER BY name",
+            (hotel_id,),
+        ).fetchall()
+        categories = {form_text(row["name"]) for row in rows}
+    return sorted(category for category in categories if category)
+
+
+def hotel_flat_rates(hotel_id):
+    if SUPABASE_ENABLED:
+        return get_supabase_admin().table("hotel_flat_rates").select(
+            "room_type, nightly_rate"
+        ).eq("hotel_id", hotel_id).order("room_type").execute().data
+    rows = get_db().execute(
+        """SELECT room_type, nightly_rate FROM hotel_flat_rates
+        WHERE hotel_id = ? ORDER BY room_type""",
+        (hotel_id,),
     ).fetchall()
     return [dict(row) for row in rows]
 
 
-def active_hotel_discount_percent(hotel_id, booking_date=None):
-    booking_date = booking_date or date.today()
+def hotel_pricing_rules(hotel_id):
     if SUPABASE_ENABLED:
         rows = get_supabase_admin().table("hotels").select(
-            "discount_percent, discount_start_date, discount_end_date, "
-            "discount_cancelled_at"
+            "pricing_mode, discount_percent, discount_start_date, "
+            "discount_end_date, discount_cancelled_at"
         ).eq("id", hotel_id).limit(1).execute().data
         hotel = rows[0] if rows else None
     else:
         row = get_db().execute(
-            """SELECT discount_percent, discount_start_date, discount_end_date,
-            discount_cancelled_at FROM hotels WHERE id = ?""",
+            """SELECT pricing_mode, discount_percent, discount_start_date,
+            discount_end_date, discount_cancelled_at FROM hotels WHERE id = ?""",
             (hotel_id,),
         ).fetchone()
         hotel = dict(row) if row else None
-    if not hotel or hotel.get("discount_cancelled_at"):
+    if not hotel:
+        return {"mode": "discount", "discount_percent": 0, "flat_rates": {}}
+    flat_rates = {
+        row["room_type"]: int(row["nightly_rate"])
+        for row in hotel_flat_rates(hotel_id)
+    } if hotel.get("pricing_mode") == "flat_rate" else {}
+    return {
+        "mode": hotel.get("pricing_mode") or "discount",
+        "discount_percent": active_hotel_discount_percent(
+            hotel_id, hotel=hotel
+        ),
+        "flat_rates": flat_rates,
+    }
+
+
+def active_hotel_discount_percent(hotel_id, booking_date=None, hotel=None):
+    booking_date = booking_date or date.today()
+    if hotel is None:
+        if SUPABASE_ENABLED:
+            rows = get_supabase_admin().table("hotels").select(
+                "pricing_mode, discount_percent, discount_start_date, "
+                "discount_end_date, discount_cancelled_at"
+            ).eq("id", hotel_id).limit(1).execute().data
+            hotel = rows[0] if rows else None
+        else:
+            row = get_db().execute(
+                """SELECT pricing_mode, discount_percent, discount_start_date,
+                discount_end_date, discount_cancelled_at FROM hotels WHERE id = ?""",
+                (hotel_id,),
+            ).fetchone()
+            hotel = dict(row) if row else None
+    if (
+        not hotel
+        or hotel.get("pricing_mode", "discount") != "discount"
+        or hotel.get("discount_cancelled_at")
+    ):
         return 0
     try:
         percent = int(hotel.get("discount_percent") or 0)
@@ -1135,6 +1205,339 @@ def paystack_request(path, method="GET", payload=None):
     return result["data"]
 
 
+def hotel_booking_payment(reference):
+    if SUPABASE_ENABLED:
+        rows = get_supabase_admin().table("hotel_booking_payments").select(
+            "*"
+        ).eq("reference", reference).limit(1).execute().data
+        return rows[0] if rows else None
+    row = get_db().execute(
+        "SELECT * FROM hotel_booking_payments WHERE reference = ?",
+        (reference,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def hotel_booking_payment_for_reservation(reservation_id, hotel_id):
+    if SUPABASE_ENABLED:
+        rows = get_supabase_admin().table("hotel_booking_payments").select(
+            "*"
+        ).eq("reservation_id", str(reservation_id)).eq(
+            "hotel_id", hotel_id
+        ).order("created_at", desc=True).limit(1).execute().data
+        return rows[0] if rows else None
+    row = get_db().execute(
+        """SELECT * FROM hotel_booking_payments
+        WHERE reservation_id = ? AND hotel_id = ?
+        ORDER BY created_at DESC LIMIT 1""",
+        (str(reservation_id), hotel_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def controller_payment_whatsapp_url(booking, payment):
+    phone = re.sub(
+        r"\D", "", os.getenv("HAIDWARE_CONTROLLER_WHATSAPP", "").strip()
+    )
+    if not re.fullmatch(r"[1-9]\d{7,14}", phone):
+        return ""
+    message = (
+        "Paystack payment confirmed on NaijaRooms.\n"
+        f"Hotel: {booking['hotel_name']}\n"
+        f"Booking reference: {booking['reference']}\n"
+        f"Guest: {booking['guest_name']}\n"
+        f"Amount: NGN {int(payment['amount']) / 100:,.2f}\n"
+        f"Paystack reference: {payment['reference']}\n"
+        "Please review this booking in the Haidware Command Center."
+    )
+    return f"https://wa.me/{phone}?{urlencode({'text': message})}"
+
+
+def manager_remittance_whatsapp_url(booking, payment, settings):
+    phone = re.sub(r"\D", "", settings.get("reception_whatsapp", ""))
+    if not re.fullmatch(r"[1-9]\d{7,14}", phone):
+        return ""
+    message = (
+        "NaijaRooms payment remittance confirmation.\n"
+        f"Booking reference: {booking['reference']}\n"
+        f"Guest: {booking['guest_name']}\n"
+        f"Room: {booking['room_type']} ({booking['room_number']})\n"
+        f"Stay: {booking['check_in']} to {booking['check_out']}\n"
+        f"Amount remitted: NGN {int(payment['amount']) / 100:,.2f}\n"
+        f"Paystack reference: {payment['reference']}\n"
+        f"Bank: {settings.get('bank_name', '')}\n"
+        f"Account name: {settings.get('account_name', '')}\n"
+        f"Account number: {settings.get('account_number', '')}\n"
+        "Haidware Controller has remitted the guest's payment."
+    )
+    return f"https://wa.me/{phone}?{urlencode({'text': message})}"
+
+
+def command_center_booking_payments():
+    if SUPABASE_ENABLED:
+        payments = get_supabase_admin().table(
+            "hotel_booking_payments"
+        ).select("*").in_(
+            "status", ["success", "refund_required"]
+        ).order("created_at", desc=True).limit(200).execute().data
+    else:
+        payments = [
+            dict(row) for row in get_db().execute(
+                """SELECT * FROM hotel_booking_payments
+                WHERE status IN ('success', 'refund_required')
+                ORDER BY created_at DESC LIMIT 200"""
+            ).fetchall()
+        ]
+    results = []
+    for payment in payments:
+        try:
+            booking = online_booking_handoff_details(
+                payment["reservation_id"], payment["hotel_id"]
+            )
+        except ValueError:
+            app.logger.exception(
+                "Could not load booking %s for Controller payment dashboard.",
+                payment.get("reservation_id"),
+            )
+            continue
+        settings = online_booking_settings(
+            public=True, hotel_id=payment["hotel_id"]
+        )
+        results.append({
+            **payment,
+            **booking,
+            "amount_paid": int(payment["amount"]) // 100,
+            "approved": booking["status"] in {
+                "booked", "checked_in", "checked_out",
+            },
+            "manager_whatsapp_url": manager_remittance_whatsapp_url(
+                booking, payment, settings
+            ),
+        })
+    return results
+
+
+def record_hotel_booking_remittance(reference):
+    payment = hotel_booking_payment(reference)
+    if not payment or payment["status"] != "success":
+        raise ValueError("This Paystack payment is not available for remittance.")
+    if payment.get("payout_status") == "remitted":
+        raise ValueError("This hotel payment has already been marked as remitted.")
+    try:
+        booking = online_booking_handoff_details(
+            payment["reservation_id"], payment["hotel_id"]
+        )
+    except ValueError as error:
+        raise ValueError("The booking details could not be loaded.") from error
+    if booking["status"] not in {"booked", "checked_in", "checked_out"}:
+        raise ValueError(
+            "Wait until Reception approves the booking before remitting payment."
+        )
+    settings = online_booking_settings(
+        public=True, hotel_id=payment["hotel_id"]
+    )
+    whatsapp_url = manager_remittance_whatsapp_url(
+        booking, payment, settings
+    )
+    if not whatsapp_url:
+        raise ValueError("The hotel WhatsApp number is invalid or unavailable.")
+    now = now_iso()
+    if SUPABASE_ENABLED:
+        result = get_supabase_admin().table(
+            "hotel_booking_payments"
+        ).update({
+            "payout_status": "remitted",
+            "remitted_by": session.get("username", "Haidware Controller"),
+            "remitted_at": now,
+        }).eq("reference", reference).eq("status", "success").neq(
+            "payout_status", "remitted"
+        ).execute().data
+        if not result:
+            raise ValueError("This payment was already marked as remitted.")
+    else:
+        result = get_db().execute(
+            """UPDATE hotel_booking_payments SET payout_status = 'remitted',
+            remitted_by = ?, remitted_at = ?
+            WHERE reference = ? AND status = 'success'
+            AND payout_status != 'remitted'""",
+            (
+                session.get("username", "Haidware Controller"),
+                now,
+                reference,
+            ),
+        )
+        if result.rowcount != 1:
+            raise ValueError("This payment was already marked as remitted.")
+        get_db().commit()
+    return whatsapp_url
+
+
+def fail_hotel_booking_payment(reference, hotel_id, reservation_id):
+    if SUPABASE_ENABLED:
+        get_supabase_admin().table("hotel_booking_payments").update({
+            "status": "failed",
+        }).eq("reference", reference).eq("hotel_id", hotel_id).eq(
+            "status", "pending"
+        ).execute()
+        get_supabase_admin().table("reservations").update({
+            "status": "cancelled",
+            "hold_expires_at": None,
+        }).eq("id", reservation_id).eq("hotel_id", hotel_id).eq(
+            "status", "pending_payment"
+        ).eq("payment_status", "pending").execute()
+        return
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        """UPDATE hotel_booking_payments SET status = 'failed'
+        WHERE reference = ? AND hotel_id = ? AND status = 'pending'""",
+        (reference, hotel_id),
+    )
+    db.execute(
+        """UPDATE reservations SET status = 'cancelled', hold_expires_at = NULL
+        WHERE id = ? AND hotel_id = ? AND status = 'pending_payment'
+        AND payment_status = 'pending'""",
+        (reservation_id, hotel_id),
+    )
+    db.commit()
+
+
+def initialize_hotel_booking_payment(
+    reservation_id, hotel_id, guest_email, amount
+):
+    amount = int(amount)
+    if amount <= 0:
+        raise ValueError("The booking amount must be greater than zero.")
+    reference = f"booking-{uuid4().hex}"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    payment = {
+        "reference": reference,
+        "hotel_id": hotel_id,
+        "reservation_id": str(reservation_id),
+        "amount": amount * 100,
+        "status": "pending",
+        "payout_status": "awaiting_approval",
+        "created_at": now,
+    }
+    if SUPABASE_ENABLED:
+        get_supabase_admin().table("hotel_booking_payments").insert(
+            payment
+        ).execute()
+    else:
+        get_db().execute(
+            """INSERT INTO hotel_booking_payments
+            (reference, hotel_id, reservation_id, amount, status,
+             payout_status, created_at)
+            VALUES (?, ?, ?, ?, 'pending', 'awaiting_approval', ?)""",
+            (
+                reference, hotel_id, str(reservation_id), amount * 100, now,
+            ),
+        )
+        get_db().commit()
+    try:
+        data = paystack_request("/transaction/initialize", "POST", {
+            "email": guest_email,
+            "amount": amount * 100,
+            "currency": "NGN",
+            "reference": reference,
+            "callback_url": url_for(
+                "paystack_hotel_booking_callback", _external=True
+            ),
+            "metadata": {
+                "hotel_id": hotel_id,
+                "reservation_id": str(reservation_id),
+                "payment_type": "hotel_booking",
+            },
+        })
+    except (RuntimeError, ValueError) as error:
+        fail_hotel_booking_payment(reference, hotel_id, reservation_id)
+        raise RuntimeError(str(error)) from error
+    authorization_url = data.get("authorization_url")
+    checkout = urlparse(authorization_url or "")
+    if checkout.scheme != "https" or checkout.hostname != "checkout.paystack.com":
+        fail_hotel_booking_payment(reference, hotel_id, reservation_id)
+        raise RuntimeError("Paystack did not return a secure checkout URL.")
+    return reference, authorization_url
+
+
+def verify_hotel_booking_payment(reference):
+    if not reference or len(reference) > 120:
+        raise ValueError("The payment reference is invalid.")
+    payment = hotel_booking_payment(reference)
+    if not payment:
+        raise ValueError("This hotel payment reference is not recognized.")
+    if payment["status"] in {"success", "refund_required", "refunded"}:
+        return payment["status"]
+    transaction = paystack_request(
+        "/transaction/verify/" + quote(reference, safe="")
+    )
+    transaction_id = transaction.get("id")
+    if (
+        transaction.get("status") != "success"
+        or transaction.get("reference") != reference
+        or transaction.get("amount") != int(payment["amount"])
+        or transaction.get("currency") != "NGN"
+        or transaction_id is None
+    ):
+        raise ValueError("Paystack has not confirmed this booking payment.")
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    payment_successful = False
+    if SUPABASE_ENABLED:
+        admin = get_supabase_admin()
+        outcome = admin.rpc("confirm_paystack_hotel_booking", {
+            "p_reference": reference,
+            "p_transaction_id": str(transaction_id),
+            "p_amount": int(transaction["amount"]),
+        }).execute().data
+        payment_successful = outcome == "success"
+        if outcome not in {"success", "refund_required"}:
+            raise RuntimeError(
+                "Paystack verified the charge, but the booking payment "
+                "could not be recorded."
+            )
+    else:
+        db = get_db()
+        db.execute("BEGIN IMMEDIATE")
+        reservation = db.execute(
+            """SELECT id, amount, status, payment_status, hold_expires_at
+            FROM reservations WHERE id = ? AND hotel_id = ?
+            AND booking_source = 'online'""",
+            (payment["reservation_id"], payment["hotel_id"]),
+        ).fetchone()
+        active_hold = bool(
+            reservation
+            and reservation["status"] == "pending_payment"
+            and reservation["payment_status"] == "pending"
+            and timestamp_is_future(reservation["hold_expires_at"])
+            and int(reservation["amount"]) * 100 == int(payment["amount"])
+        )
+        if active_hold:
+            result = db.execute(
+                """UPDATE hotel_booking_payments SET status = 'success',
+                paystack_transaction_id = ?, paid_at = ?
+                WHERE reference = ? AND status = 'pending'""",
+                (str(transaction_id), now, reference),
+            )
+            updated = db.execute(
+                """UPDATE reservations SET payment_method = 'Paystack',
+                    payment_status = 'paid', amount_paid = amount
+                    WHERE id = ? AND hotel_id = ?
+                AND status = 'pending_payment' AND payment_status = 'pending'""",
+                (payment["reservation_id"], payment["hotel_id"]),
+            )
+            payment_successful = result.rowcount == 1 and updated.rowcount == 1
+        if not payment_successful:
+            db.execute(
+                """UPDATE hotel_booking_payments SET status = 'refund_required',
+                payout_status = 'refund_required', paystack_transaction_id = ?,
+                paid_at = ? WHERE reference = ? AND status = 'pending'""",
+                (str(transaction_id), now, reference),
+            )
+        db.commit()
+    return "success" if payment_successful else "refund_required"
+
+
 def initialize_subscription_payment(hotel_id, plan):
     if plan not in {"monthly", "annual"}:
         raise ValueError("Choose a valid subscription plan.")
@@ -1346,8 +1749,16 @@ def init_db():
             discount_start_date TEXT,
             discount_end_date TEXT,
             discount_cancelled_at TEXT,
+            pricing_mode TEXT NOT NULL DEFAULT 'discount',
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS hotel_flat_rates (
+            hotel_id TEXT NOT NULL,
+            room_type TEXT NOT NULL,
+            nightly_rate INTEGER NOT NULL CHECK (nightly_rate > 0),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (hotel_id, room_type)
         );
         CREATE TABLE IF NOT EXISTS hotel_registration_codes (
             hotel_number INTEGER PRIMARY KEY,
@@ -1500,6 +1911,19 @@ def init_db():
             created_at TEXT NOT NULL,
             paid_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS hotel_booking_payments (
+            reference TEXT PRIMARY KEY,
+            hotel_id TEXT NOT NULL,
+            reservation_id TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            paystack_transaction_id TEXT,
+            payout_status TEXT NOT NULL DEFAULT 'awaiting_approval',
+            remitted_by TEXT,
+            remitted_at TEXT,
+            created_at TEXT NOT NULL,
+            paid_at TEXT
+        );
         """
     )
     shortlet_columns = {
@@ -1515,6 +1939,15 @@ def init_db():
         """CREATE UNIQUE INDEX IF NOT EXISTS hotel_subscription_transaction_idx
         ON hotel_subscription_payments(paystack_transaction_id)
         WHERE paystack_transaction_id IS NOT NULL"""
+    )
+    db.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS hotel_booking_transaction_idx
+        ON hotel_booking_payments(paystack_transaction_id)
+        WHERE paystack_transaction_id IS NOT NULL"""
+    )
+    db.execute(
+        """CREATE INDEX IF NOT EXISTS hotel_booking_payment_status_idx
+        ON hotel_booking_payments(hotel_id, status, payout_status, created_at)"""
     )
     hotel_columns = {
         column["name"] for column in db.execute("PRAGMA table_info(hotels)")
@@ -1539,6 +1972,10 @@ def init_db():
         db.execute("ALTER TABLE hotels ADD COLUMN discount_end_date TEXT")
     if "discount_cancelled_at" not in hotel_columns:
         db.execute("ALTER TABLE hotels ADD COLUMN discount_cancelled_at TEXT")
+    if "pricing_mode" not in hotel_columns:
+        db.execute(
+            "ALTER TABLE hotels ADD COLUMN pricing_mode TEXT NOT NULL DEFAULT 'discount'"
+        )
     next_hotel_number = db.execute(
         "SELECT COALESCE(MAX(hotel_number), 0) + 1 FROM hotels"
     ).fetchone()[0]
@@ -1938,11 +2375,14 @@ def expire_online_booking_holds():
         get_supabase_admin().table("reservations").update({
             "status": "cancelled",
             "hold_expires_at": None,
-        }).eq("status", "pending_payment").lte("hold_expires_at", now).execute()
+        }).eq("status", "pending_payment").eq(
+            "payment_status", "pending"
+        ).lte("hold_expires_at", now).execute()
         return
     get_db().execute(
         """UPDATE reservations SET status = 'cancelled', hold_expires_at = NULL
-        WHERE status = 'pending_payment' AND hold_expires_at <= ?""",
+        WHERE status = 'pending_payment' AND payment_status = 'pending'
+        AND hold_expires_at <= ?""",
         (now,),
     )
     get_db().commit()
@@ -2088,14 +2528,15 @@ def available_online_rooms(check_in, check_out, hotel_id=None):
             continue
         if SUPABASE_ENABLED:
             stays = get_supabase_admin().table("reservations").select(
-                "id, check_in, check_out, status, hold_expires_at"
+                "id, check_in, check_out, status, payment_status, hold_expires_at"
             ).eq("hotel_id", hotel_id).eq("room_number", room["number"]).in_(
                 "status", ["booked", "checked_in", "pending_payment"]
             ).execute().data
         else:
             stays = [
                 dict(row) for row in get_db().execute(
-                    """SELECT id, check_in, check_out, status, hold_expires_at
+                    """SELECT id, check_in, check_out, status, payment_status,
+                    hold_expires_at
                     FROM reservations WHERE hotel_id = ? AND room_number = ?
                     AND status IN ('booked', 'checked_in', 'pending_payment')""",
                     (hotel_id, room["number"]),
@@ -2104,6 +2545,8 @@ def available_online_rooms(check_in, check_out, hotel_id=None):
         collision = False
         for stay in stays:
             if stay["status"] == "pending_payment" and (
+                stay.get("payment_status") != "paid"
+                and
                 not timestamp_is_future(stay.get("hold_expires_at"))
             ):
                 continue
@@ -2114,12 +2557,20 @@ def available_online_rooms(check_in, check_out, hotel_id=None):
                 break
         if not collision:
             available.append(room)
-    discount_percent = active_hotel_discount_percent(hotel_id)
+    pricing = hotel_pricing_rules(hotel_id)
     for room in available:
         original_rate = int(room["rate"])
         room["original_rate"] = original_rate
-        room["discount_percent"] = discount_percent
-        room["rate"] = discounted_room_rate(original_rate, discount_percent)
+        flat_rate = pricing["flat_rates"].get(room["type"])
+        room["pricing_mode"] = pricing["mode"]
+        room["flat_rate"] = flat_rate
+        room["discount_percent"] = pricing["discount_percent"]
+        room["rate"] = (
+            flat_rate if flat_rate is not None
+            else discounted_room_rate(
+                original_rate, pricing["discount_percent"]
+            )
+        )
     return available
 
 
@@ -2780,11 +3231,16 @@ def create_online_booking(form):
             raise BookingAvailabilityConflict(
                 "This room is no longer available for online booking."
             )
-        current_discount_percent = active_hotel_discount_percent(hotel_id)
+        pricing = hotel_pricing_rules(hotel_id)
         room["original_rate"] = int(room_status["rate"])
-        room["discount_percent"] = current_discount_percent
-        room["rate"] = discounted_room_rate(
-            room["original_rate"], current_discount_percent
+        flat_rate = pricing["flat_rates"].get(room["type"])
+        room["discount_percent"] = pricing["discount_percent"]
+        room["flat_rate"] = flat_rate
+        room["rate"] = (
+            flat_rate if flat_rate is not None
+            else discounted_room_rate(
+                room["original_rate"], pricing["discount_percent"]
+            )
         )
         if price_range and room not in filter_rooms_by_price_range(
             [room], price_range
@@ -2797,7 +3253,8 @@ def create_online_booking(form):
             """SELECT 1 FROM reservations WHERE hotel_id = ? AND room_number = ?
             AND status IN ('booked', 'checked_in', 'pending_payment')
             AND check_in < ? AND check_out > ?
-            AND (status != 'pending_payment' OR hold_expires_at > ?)
+            AND (status != 'pending_payment' OR payment_status = 'paid'
+                 OR hold_expires_at > ?)
             LIMIT 1""",
             (hotel_id, room_number, check_out.isoformat(), check_in.isoformat(), now_iso()),
         ).fetchone()
@@ -2811,7 +3268,7 @@ def create_online_booking(form):
             (hotel_id, guest_name, email, phone, room_number, check_in, check_out, amount,
              amount_paid, payment_method, payment_status, status, created_at,
              booking_source, hold_expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'Transfer', 'pending',
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'Paystack', 'pending',
                     'pending_payment', ?, 'online', ?)""",
             (
                 hotel_id, guest_name, email, phone, room_number, check_in.isoformat(),
@@ -2822,6 +3279,15 @@ def create_online_booking(form):
         reservation_id = cursor.lastrowid
         db.commit()
     amount = (check_out - check_in).days * room["rate"]
+    try:
+        payment_reference, checkout_url = initialize_hotel_booking_payment(
+            reservation_id, hotel_id, email, amount
+        )
+    except RuntimeError as error:
+        raise RuntimeError(
+            "The booking hold was released because Paystack checkout could not be started. "
+            f"{error}"
+        ) from error
     try:
         send_reception_booking_email(
             settings["reception_email"],
@@ -2842,12 +3308,6 @@ def create_online_booking(form):
             reservation_id, hotel_id,
         )
         email_notification_sent = False
-    handoff_token = URLSafeTimedSerializer(
-        app.config["SECRET_KEY"], salt="public-payment-confirmation"
-    ).dumps({
-        "reservation_id": str(reservation_id),
-        "hotel_id": hotel_id,
-    })
     push_token = booking_push_token(reservation_id, hotel_id)
     session["online_booking_confirmation"] = {
         "reference": str(reservation_id),
@@ -2860,14 +3320,9 @@ def create_online_booking(form):
         "check_in": check_in.isoformat(),
         "check_out": check_out.isoformat(),
         "amount": amount,
-        "bank_name": settings["bank_name"],
-        "account_name": settings["account_name"],
-        "account_number": settings["account_number"],
+        "checkout_url": checkout_url,
         "hold_expires_at": hold_expires_at,
         "email_notification_sent": email_notification_sent,
-        "whatsapp_handoff_url": url_for(
-            "public_whatsapp_handoff", token=handoff_token, _external=True
-        ),
         "push_token": push_token,
         "push_public_key": VAPID_PUBLIC_KEY,
     }
@@ -2878,7 +3333,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
     if SUPABASE_ENABLED:
         client = get_supabase_admin()
         reservations = client.table("reservations").select(
-            "id, hotel_id, guest_name, room_number, check_in, check_out, amount"
+            "id, hotel_id, guest_name, room_number, check_in, check_out, amount, status"
         ).eq("id", reservation_id).eq(
             "hotel_id", hotel_id
         ).eq("booking_source", "online").limit(1).execute().data
@@ -2896,7 +3351,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
     else:
         row = get_db().execute(
             """SELECT r.id, r.hotel_id, r.guest_name, r.room_number,
-            r.check_in, r.check_out, r.amount, h.name AS hotel_name,
+            r.check_in, r.check_out, r.amount, r.status, h.name AS hotel_name,
             rm.name AS room_type
             FROM reservations r
             JOIN hotels h ON h.id = r.hotel_id
@@ -2915,6 +3370,9 @@ def online_booking_handoff_details(reservation_id, hotel_id):
         raise ValueError("The hotel WhatsApp contact is unavailable.")
     return {
         "reference": str(reservation["id"]),
+        "push_token": booking_push_token(
+            reservation["id"], reservation["hotel_id"]
+        ),
         "hotel_id": str(reservation["hotel_id"]),
         "hotel_name": hotel["name"],
         "guest_name": reservation["guest_name"],
@@ -2923,6 +3381,7 @@ def online_booking_handoff_details(reservation_id, hotel_id):
         "check_in": str(reservation["check_in"]),
         "check_out": str(reservation["check_out"]),
         "amount": int(reservation["amount"]),
+        "status": reservation["status"],
         "reception_whatsapp": settings["reception_whatsapp"],
     }
 
@@ -3293,24 +3752,19 @@ def confirm_online_booking(reservation_id, received_by):
     db = get_db()
     db.execute("BEGIN IMMEDIATE")
     reservation = db.execute(
-        "SELECT * FROM reservations WHERE id = ? AND hotel_id = ? AND status = 'pending_payment'",
+        """SELECT * FROM reservations WHERE id = ? AND hotel_id = ?
+        AND status = 'pending_payment' AND payment_status = 'paid'""",
         (reservation_id, current_hotel_id()),
     ).fetchone()
     if not reservation:
         db.rollback()
         raise ValueError("This online request is no longer awaiting confirmation.")
-    if not reservation["hold_expires_at"] or reservation["hold_expires_at"] <= now_iso():
-        db.execute(
-            "UPDATE reservations SET status = 'cancelled', hold_expires_at = NULL WHERE id = ? AND hotel_id = ?",
-            (reservation_id, current_hotel_id()),
-        )
-        db.commit()
-        raise ValueError("The 30-minute room hold expired. Ask the guest to submit a new request.")
     conflict = db.execute(
         """SELECT 1 FROM reservations
         WHERE hotel_id = ? AND room_number = ? AND id != ?
           AND status IN ('booked', 'checked_in', 'pending_payment')
-          AND (status != 'pending_payment' OR hold_expires_at > ?)
+          AND (status != 'pending_payment' OR payment_status = 'paid'
+               OR hold_expires_at > ?)
           AND check_in < ? AND check_out > ? LIMIT 1""",
         (
             reservation["hotel_id"], reservation["room_number"], reservation_id,
@@ -3334,31 +3788,44 @@ def confirm_online_booking(reservation_id, received_by):
         db.execute(
             """INSERT INTO payments
             (hotel_id, reservation_id, room_number, amount, balance, method, received_by, created_at)
-            VALUES (?, ?, ?, ?, 0, 'Transfer', ?, ?)""",
+            VALUES (?, ?, ?, ?, 0, 'Paystack', ?, ?)""",
             (
                 reservation["hotel_id"], reservation_id, reservation["room_number"], reservation["amount"],
                 received_by[:120], now_iso(),
             ),
         )
+    db.execute(
+        """UPDATE hotel_booking_payments SET payout_status = 'awaiting_remittance'
+        WHERE reservation_id = ? AND hotel_id = ? AND status = 'success'
+        AND payout_status = 'awaiting_approval'""",
+        (reservation_id, current_hotel_id()),
+    )
     db.commit()
 
 
 def pending_online_bookings():
     now = now_iso()
     if SUPABASE_ENABLED:
-        return get_request_supabase().table("reservations").select("*").eq(
+        rows = get_request_supabase().table("reservations").select("*").eq(
             "hotel_id", current_hotel_id()
         ).eq("booking_source", "online"
-        ).eq("status", "pending_payment").gt(
-            "hold_expires_at", now
-        ).order("created_at").execute().data
+        ).eq("status", "pending_payment").order(
+            "created_at"
+        ).execute().data
+        return [
+            row for row in rows
+            if row.get("payment_status") == "paid"
+            or timestamp_is_future(row.get("hold_expires_at"))
+        ]
     return [
         dict(row) for row in get_db().execute(
             """SELECT * FROM reservations WHERE booking_source = 'online'
-            AND hotel_id = ? AND status = 'pending_payment' AND hold_expires_at > ?
+            AND hotel_id = ? AND status = 'pending_payment'
             ORDER BY created_at""",
-            (current_hotel_id(), now),
+            (current_hotel_id(),),
         ).fetchall()
+        if row["payment_status"] == "paid"
+        or timestamp_is_future(row["hold_expires_at"])
     ]
 
 
@@ -3371,8 +3838,9 @@ def reference_calendar(rooms, reservations, reference_date=None):
         status = str(reservation.get("status", "")).lower()
         if status not in {"booked", "checked_in", "pending_payment"}:
             continue
-        if status == "pending_payment" and not timestamp_is_future(
-            reservation.get("hold_expires_at")
+        if status == "pending_payment" and (
+            reservation.get("payment_status") != "paid"
+            and not timestamp_is_future(reservation.get("hold_expires_at"))
         ):
             continue
         try:
@@ -3780,7 +4248,9 @@ def require_workspace_login():
         "command_center", "command_center_payment_reports", "issue_hotel_id",
         "command_center_apartments", "save_command_center_apartment",
         "create_shortlet_video_upload", "save_command_center_hotel_discount",
+        "save_command_center_hotel_flat_rates",
         "cancel_command_center_hotel_discount",
+        "mark_hotel_booking_remitted_route",
     }:
         if session.get("user_role") != "controller":
             return redirect(url_for("login", role="controller"))
@@ -4152,6 +4622,9 @@ def public_booking_api_create():
         return jsonify({"error": str(error)}), 409
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
+    except RuntimeError as error:
+        app.logger.warning("Could not start hotel Paystack checkout: %s", error)
+        return jsonify({"error": str(error)}), 503
     return jsonify({
         "booking": dict(session["online_booking_confirmation"]),
     }), 201
@@ -4174,14 +4647,14 @@ def public_booking_api_status():
     try:
         if SUPABASE_ENABLED:
             rows = get_supabase_admin().table("reservations").select(
-                "id, status"
+                "id, status, payment_status"
             ).eq("id", reservation_id).eq(
                 "hotel_id", hotel_id
             ).eq("booking_source", "online").limit(1).execute().data
             reservation = rows[0] if rows else None
         else:
             row = get_db().execute(
-                """SELECT id, status FROM reservations
+                """SELECT id, status, payment_status FROM reservations
                 WHERE id = ? AND hotel_id = ? AND booking_source = 'online'""",
                 (reservation_id, hotel_id),
             ).fetchone()
@@ -4201,6 +4674,28 @@ def public_booking_api_status():
     booking_approved = reservation["status"] in {
         "booked", "checked_in", "checked_out",
     }
+    payment = hotel_booking_payment_for_reservation(
+        reservation_id, hotel_id
+    )
+    payment_received = bool(
+        reservation.get("payment_status") == "paid"
+        and payment
+        and payment.get("status") == "success"
+    )
+    controller_whatsapp_url = ""
+    if payment_received:
+        try:
+            booking_details = online_booking_handoff_details(
+                reservation_id, hotel_id
+            )
+            controller_whatsapp_url = controller_payment_whatsapp_url(
+                booking_details, payment
+            )
+        except ValueError:
+            app.logger.exception(
+                "Could not build Controller payment message for booking %s.",
+                reservation_id,
+            )
     receipt_url = ""
     notification_sent = False
     if booking_approved:
@@ -4230,6 +4725,9 @@ def public_booking_api_status():
     return jsonify({
         "status": "approved" if booking_approved else "pending",
         "booking_approved": booking_approved,
+        "payment_received": payment_received,
+        "payment_status": payment.get("status") if payment else "pending",
+        "controller_whatsapp_url": controller_whatsapp_url,
         "notification_sent": notification_sent,
         "receipt_url": receipt_url,
     }), 200
@@ -4333,72 +4831,9 @@ def public_booking_push_subscription():
 
 @app.post("/api/public/whatsapp-handoff")
 def public_whatsapp_handoff():
-    token = request.args.get("token", "")
-    try:
-        token_data = URLSafeTimedSerializer(
-            app.config["SECRET_KEY"], salt="public-payment-confirmation"
-        ).loads(token, max_age=7 * 24 * 60 * 60)
-    except (BadSignature, SignatureExpired):
-        return jsonify({
-            "error": "This WhatsApp confirmation link is invalid or expired."
-        }), 403
-    if not isinstance(token_data, dict):
-        return jsonify({
-            "error": "This WhatsApp confirmation link is invalid or expired."
-        }), 403
-
-    if request.is_json:
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return jsonify({"error": "Send payment details as a JSON object."}), 400
-    else:
-        payload = request.form
-    payer_account_name = " ".join(
-        form_text(payload.get("payer_account_name")).split()
-    )
-    payer_account_number = re.sub(
-        r"[\s-]", "", form_text(payload.get("payer_account_number"))
-    )
-    if not payer_account_name or len(payer_account_name) > 160:
-        error_message = "Enter the sender's bank account name (up to 160 characters)."
-    elif not re.fullmatch(r"\d{10}", payer_account_number):
-        error_message = "Enter the sender bank account number as 10 digits."
-    else:
-        error_message = None
-    if error_message:
-        if request.is_json:
-            return jsonify({"error": error_message}), 400
-        confirmation = session.get("online_booking_confirmation")
-        if confirmation:
-            return render_template(
-                "online_booking_confirmation.html",
-                confirmation=confirmation,
-                handoff_error=error_message,
-            ), 400
-        return error_message, 400
-
-    try:
-        booking = online_booking_handoff_details(
-            str(token_data.get("reservation_id", "")),
-            str(token_data.get("hotel_id", "")),
-        )
-    except ValueError as error:
-        if request.is_json:
-            return jsonify({"error": str(error)}), 400
-        return str(error), 400
-    message_text = build_payment_confirmation_message(
-        booking, payer_account_name, payer_account_number
-    )
-    record_whatsapp_handoff(
-        booking, payer_account_name, payer_account_number, message_text
-    )
-    wa_number = re.sub(r"\D", "", booking["reception_whatsapp"])
-    whatsapp_url = (
-        f"https://wa.me/{wa_number}?{urlencode({'text': message_text})}"
-    )
-    if request.is_json:
-        return jsonify({"whatsapp_url": whatsapp_url}), 200
-    return redirect(whatsapp_url, code=302)
+    return jsonify({
+        "error": "Hotel bookings now use Paystack. Bank-transfer reports are no longer accepted."
+    }), 410
 
 
 @app.route("/book-legacy", methods=["GET", "POST"])
@@ -4447,6 +4882,9 @@ def public_booking():
                 create_online_booking(request.form)
                 return redirect(url_for("online_booking_confirmation"))
             except ValueError as error:
+                flash(str(error), "error")
+            except RuntimeError as error:
+                app.logger.warning("Could not start hotel Paystack checkout: %s", error)
                 flash(str(error), "error")
     session.setdefault("public_booking_csrf", secrets.token_urlsafe(32))
 
@@ -4760,6 +5198,64 @@ def online_booking_confirmation():
     return render_template("online_booking_confirmation.html", confirmation=confirmation)
 
 
+@app.get("/booking/payment-return")
+def online_booking_payment_return():
+    token = request.args.get("token", "")
+    try:
+        token_data = URLSafeTimedSerializer(
+            app.config["SECRET_KEY"], salt="public-booking-push-subscription"
+        ).loads(token, max_age=30 * 24 * 60 * 60)
+    except (BadSignature, SignatureExpired):
+        abort(404)
+    if not isinstance(token_data, dict):
+        abort(404)
+    reservation_id = str(token_data.get("reservation_id", ""))
+    hotel_id = str(token_data.get("hotel_id", ""))
+    try:
+        booking = online_booking_handoff_details(reservation_id, hotel_id)
+        payment = hotel_booking_payment_for_reservation(
+            reservation_id, hotel_id
+        )
+    except Exception:
+        app.logger.exception(
+            "Could not load booking payment return for reservation %s.",
+            reservation_id,
+        )
+        return "Booking payment status is temporarily unavailable.", 503
+    payment_received = bool(
+        booking["status"] in {"pending_payment", "booked", "checked_in", "checked_out"}
+        and payment
+        and payment.get("status") == "success"
+    )
+    return render_template(
+        "booking_payment_return.html",
+        booking=booking,
+        payment=payment,
+        payment_received=payment_received,
+        controller_whatsapp_url=(
+            controller_payment_whatsapp_url(booking, payment)
+            if payment_received else ""
+        ),
+        booking_approved=booking["status"] in {
+            "booked", "checked_in", "checked_out",
+        },
+        receipt_url=(
+            url_for(
+                "public_booking_receipt",
+                token=URLSafeTimedSerializer(
+                    app.config["SECRET_KEY"], salt="public-booking-receipt"
+                ).dumps({
+                    "reservation_id": reservation_id,
+                    "hotel_id": hotel_id,
+                }),
+                _external=True,
+            )
+            if booking["status"] in {"booked", "checked_in", "checked_out"}
+            else ""
+        ),
+    )
+
+
 @app.get("/booking/receipt")
 def public_booking_receipt():
     token = request.args.get("token", "")
@@ -4791,6 +5287,10 @@ def command_center():
         return str(error), 400
     hotels = []
     for hotel in command_center_hotels():
+        hotel["flat_rate_by_type"] = {
+            rate["room_type"]: int(rate["nightly_rate"])
+            for rate in hotel["flat_rates"]
+        }
         hotels.append({
             **hotel,
             "hotel_code": f"HOTEL-{int(hotel['hotel_number']):04d}",
@@ -4847,6 +5347,7 @@ def command_center():
             hotel_id=selected_hotel_id or None,
             month=reporting_month,
         ),
+        booking_payments=command_center_booking_payments(),
         hotels=hotels,
         apartments=apartments,
         traffic_error=traffic_error,
@@ -4918,6 +5419,7 @@ def save_command_center_hotel_discount(hotel_id):
         "discount_start_date": starts_on.isoformat(),
         "discount_end_date": ends_on.isoformat(),
         "discount_cancelled_at": None,
+        "pricing_mode": "discount",
     }
     if SUPABASE_ENABLED:
         result = get_supabase_admin().table("hotels").update(
@@ -4928,10 +5430,11 @@ def save_command_center_hotel_discount(hotel_id):
     else:
         result = get_db().execute(
             """UPDATE hotels SET discount_percent = ?, discount_start_date = ?,
-            discount_end_date = ?, discount_cancelled_at = NULL WHERE id = ?""",
+            discount_end_date = ?, discount_cancelled_at = NULL,
+            pricing_mode = ? WHERE id = ?""",
             (
                 values["discount_percent"], values["discount_start_date"],
-                values["discount_end_date"], hotel_id,
+                values["discount_end_date"], values["pricing_mode"], hotel_id,
             ),
         )
         if result.rowcount != 1:
@@ -4939,6 +5442,97 @@ def save_command_center_hotel_discount(hotel_id):
         get_db().commit()
     flash("Hotel discount saved.", "success")
     return redirect(url_for("command_center"))
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/flat-rates")
+def save_command_center_hotel_flat_rates(hotel_id):
+    csrf_token = session.get("controller_csrf_token", "")
+    if not csrf_token or not hmac.compare_digest(
+        csrf_token, request.form.get("csrf_token", "")
+    ):
+        flash("This form expired. Refresh the page and try again.", "error")
+        return redirect(url_for("command_center"))
+    if not any(hotel["id"] == hotel_id for hotel in command_center_hotels()):
+        abort(404)
+
+    categories = hotel_room_categories(hotel_id)
+    selected_categories = request.form.getlist("selected_room_types")
+    if not selected_categories or any(
+        category not in categories for category in selected_categories
+    ) or len(set(selected_categories)) != len(selected_categories):
+        flash("Select at least one valid room category.", "error")
+        return redirect(url_for("command_center"))
+
+    selected_rates = []
+    try:
+        for index, category in enumerate(categories):
+            if category not in selected_categories:
+                continue
+            rate = int(form_text(request.form.get(f"nightly_rate_{index}")))
+            if not 1 <= rate <= 1_000_000_000:
+                raise ValueError
+            selected_rates.append({
+                "hotel_id": hotel_id,
+                "room_type": category,
+                "nightly_rate": rate,
+                "updated_at": now_iso(),
+            })
+    except (TypeError, ValueError):
+        flash("Enter a valid nightly price for each selected room category.", "error")
+        return redirect(url_for("command_center"))
+
+    if SUPABASE_ENABLED:
+        client = get_supabase_admin()
+        existing_rates = hotel_flat_rates(hotel_id)
+        for rate in existing_rates:
+            if rate["room_type"] not in selected_categories:
+                client.table("hotel_flat_rates").delete().eq(
+                    "hotel_id", hotel_id
+                ).eq("room_type", rate["room_type"]).execute()
+        client.table("hotel_flat_rates").upsert(
+            selected_rates, on_conflict="hotel_id,room_type"
+        ).execute()
+        result = client.table("hotels").update({
+            "pricing_mode": "flat_rate",
+        }).eq("id", hotel_id).execute()
+        if not result.data:
+            abort(404)
+    else:
+        db = get_db()
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM hotel_flat_rates WHERE hotel_id = ?", (hotel_id,))
+        db.executemany(
+            """INSERT INTO hotel_flat_rates
+            (hotel_id, room_type, nightly_rate, updated_at)
+            VALUES (:hotel_id, :room_type, :nightly_rate, :updated_at)""",
+            selected_rates,
+        )
+        result = db.execute(
+            "UPDATE hotels SET pricing_mode = 'flat_rate' WHERE id = ?",
+            (hotel_id,),
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            abort(404)
+        db.commit()
+    flash("Hotel flat rates saved.", "success")
+    return redirect(url_for("command_center"))
+
+
+@app.post("/commandcenter/hotel-payments/<reference>/remit")
+def mark_hotel_booking_remitted_route(reference):
+    csrf_token = session.get("controller_csrf_token", "")
+    if not csrf_token or not hmac.compare_digest(
+        csrf_token, request.form.get("csrf_token", "")
+    ):
+        flash("This form expired. Refresh the page and try again.", "error")
+        return redirect(url_for("command_center"))
+    try:
+        whatsapp_url = record_hotel_booking_remittance(reference)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("command_center"))
+    return redirect(whatsapp_url, code=303)
 
 
 @app.post("/commandcenter/hotels/<hotel_id>/discount/cancel")
@@ -5357,20 +5951,24 @@ def confirm_online_booking_route(reservation_id):
     try:
         if SUPABASE_ENABLED:
             reservations = get_request_supabase().table("reservations").select(
-                "hotel_id, check_in"
+                "hotel_id, check_in, payment_status"
             ).eq("hotel_id", current_hotel_id()).eq(
                 "id", reservation_id
             ).eq("status", "pending_payment").limit(1).execute().data
             reservation = reservations[0] if reservations else None
         else:
             reservation = get_db().execute(
-                """SELECT hotel_id, check_in FROM reservations
+                """SELECT hotel_id, check_in, payment_status FROM reservations
                 WHERE hotel_id = ? AND id = ? AND status = 'pending_payment'""",
                 (current_hotel_id(), reservation_id),
             ).fetchone()
         if not reservation:
             raise ValueError(
                 "This online request is no longer awaiting confirmation."
+            )
+        if reservation["payment_status"] != "paid":
+            raise ValueError(
+                "Paystack has not verified this booking payment yet."
             )
         confirm_online_booking(reservation_id, session.get("username", "Reception"))
         try:
@@ -5410,6 +6008,12 @@ def cancel_online_booking_route(reservation_id):
             return redirect(url_for(
                 "reference_workspace", role="reception", page="online"
             ))
+        get_supabase_admin().table("hotel_booking_payments").update({
+            "status": "refund_required",
+            "payout_status": "refund_required",
+        }).eq("reservation_id", str(reservation_id)).eq(
+            "hotel_id", current_hotel_id()
+        ).eq("status", "success").execute()
     else:
         result = get_db().execute(
             """UPDATE reservations SET status = 'cancelled', hold_expires_at = NULL
@@ -5421,6 +6025,12 @@ def cancel_online_booking_route(reservation_id):
             return redirect(url_for(
                 "reference_workspace", role="reception", page="online"
             ))
+        get_db().execute(
+            """UPDATE hotel_booking_payments SET status = 'refund_required',
+            payout_status = 'refund_required'
+            WHERE reservation_id = ? AND hotel_id = ? AND status = 'success'""",
+            (str(reservation_id), current_hotel_id()),
+        )
         get_db().commit()
     flash(f"Online booking request {reservation_id} was released.", "success")
     return redirect(url_for("reference_workspace", role="reception", page="online"))
@@ -5944,6 +6554,7 @@ def verify_paystack_subscription(reference):
     )
 
 
+@app.get("/paystack/callback")
 def paystack_callback():
     reference = request.args.get("reference") or request.args.get("trxref")
     try:
@@ -5961,6 +6572,31 @@ def paystack_callback():
     return redirect(url_for("login", role="manager"))
 
 
+@app.get("/paystack/hotel-booking/callback")
+def paystack_hotel_booking_callback():
+    reference = request.args.get("reference") or request.args.get("trxref")
+    payment = hotel_booking_payment(reference) if reference else None
+    if not payment:
+        return redirect(url_for("home"))
+    try:
+        verify_hotel_booking_payment(reference)
+    except ValueError as error:
+        app.logger.warning(
+            "Hotel booking payment callback verification failed: %s", error
+        )
+    except Exception:
+        app.logger.exception(
+            "Hotel booking payment callback verification failed."
+        )
+    return redirect(url_for(
+        "online_booking_payment_return",
+        token=booking_push_token(
+            payment["reservation_id"], payment["hotel_id"]
+        ),
+    ))
+
+
+@app.post("/paystack/webhook")
 def paystack_webhook():
     try:
         secret = paystack_secret_key()
@@ -5983,7 +6619,10 @@ def paystack_webhook():
     transaction = payload.get("data") or {}
     reference = transaction.get("reference")
     try:
-        verify_paystack_subscription(reference)
+        if hotel_booking_payment(reference):
+            verify_hotel_booking_payment(reference)
+        else:
+            verify_paystack_subscription(reference)
     except ValueError as error:
         app.logger.warning("Paystack webhook verification failed: %s", error)
         return "Payment not verified.", 400
@@ -6203,7 +6842,8 @@ def extend_reference_reservation(reservation_id, form):
             """SELECT 1 FROM reservations
             WHERE hotel_id = ? AND room_number = ? AND id != ?
               AND status IN ('booked', 'checked_in', 'pending_payment')
-              AND (status != 'pending_payment' OR hold_expires_at > ?)
+              AND (status != 'pending_payment' OR payment_status = 'paid'
+                   OR hold_expires_at > ?)
               AND check_in < ? AND check_out > ? LIMIT 1""",
             (
                 current_hotel_id(), reservation["room_number"], reservation_id,

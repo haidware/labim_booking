@@ -268,12 +268,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   final TextEditingController _guestNameController = TextEditingController();
   final TextEditingController _guestEmailController = TextEditingController();
   final TextEditingController _guestPhoneController = TextEditingController();
-  final TextEditingController _payerAccountNameController =
-      TextEditingController();
-  final TextEditingController _payerAccountNumberController =
-      TextEditingController();
   final GlobalKey<FormState> _guestFormKey = GlobalKey<FormState>();
-  final GlobalKey<FormState> _paymentFormKey = GlobalKey<FormState>();
   final DateFormat _dateLabel = DateFormat('d MMM yyyy');
   final NumberFormat _naira = NumberFormat.currency(
     locale: 'en_NG',
@@ -295,7 +290,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   bool _loadingHotels = true;
   bool _loadingRooms = false;
   bool _submittingBooking = false;
-  bool _submittingPaymentReport = false;
+  bool _submittingPayment = false;
   bool _enablingBookingNotifications = false;
   bool _pushSubscriptionLinked = false;
   bool _paymentHandoffOpened = false;
@@ -309,7 +304,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   final _hotelResultsKey = GlobalKey();
   String _pushPublicKey = '';
   String? _pendingPushSubscription;
-  String? _paymentWhatsappUrl;
+  String? _controllerWhatsappUrl;
+  bool _paymentReceived = false;
   String? _pushNotificationMessage;
   String? _bookingStatusError;
   String? _bookingReceiptUrl;
@@ -376,8 +372,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     _guestNameController.dispose();
     _guestEmailController.dispose();
     _guestPhoneController.dispose();
-    _payerAccountNameController.dispose();
-    _payerAccountNumberController.dispose();
     super.dispose();
   }
 
@@ -706,6 +700,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       await _requestApartmentAvailability(hotel, room);
       return;
     }
+    final checkoutWindow = whatsapp_popup.openWhatsAppPopup();
     setState(() {
       _submittingBooking = true;
       _error = null;
@@ -726,7 +721,30 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       bookingDialogClosed = true;
       if (dialogContext.mounted) Navigator.of(dialogContext).pop();
       _linkPushSubscription(confirmation);
+      final checkoutUri = Uri.tryParse(confirmation.checkoutUrl);
+      var checkoutOpened =
+          checkoutUri != null &&
+          checkoutWindow?.navigate(checkoutUri.toString()) == true;
+      if (checkoutUri != null && !checkoutOpened) {
+        checkoutOpened =
+            await (widget.whatsappLauncher?.call(checkoutUri) ??
+                launchUrl(checkoutUri, mode: LaunchMode.externalApplication));
+      }
+      if (checkoutOpened && mounted) {
+        setState(() {
+          _paymentHandoffOpened = true;
+          _error = null;
+        });
+        _startBookingStatusPolling(confirmation);
+      } else if (mounted) {
+        checkoutWindow?.close();
+        setState(() {
+          _error =
+              'Your booking is saved. Paystack could not be opened; use the payment button to retry.';
+        });
+      }
     } on BookingApiException catch (error) {
+      checkoutWindow?.close();
       if (error.statusCode == 409) {
         bookingDialogClosed = true;
         if (dialogContext.mounted) Navigator.of(dialogContext).pop();
@@ -736,6 +754,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       if (mounted) setState(() => _error = error.message);
       if (dialogContext.mounted) setDialogState(() {});
     } catch (_) {
+      checkoutWindow?.close();
       if (mounted) {
         setState(() => _error = 'Could not submit the booking. Please retry.');
       }
@@ -885,14 +904,13 @@ class _HotelBookingPageState extends State<HotelBookingPage>
 
   void _backToHotels() {
     _bookingStatusTimer?.cancel();
-    _payerAccountNameController.clear();
-    _payerAccountNumberController.clear();
     setState(() {
       _selectedHotel = null;
       _selectedRoom = null;
       _rooms = const [];
       _confirmation = null;
-      _paymentWhatsappUrl = null;
+      _controllerWhatsappUrl = null;
+      _paymentReceived = false;
       _paymentHandoffOpened = false;
       _bookingApproved = false;
       _bookingStatusError = null;
@@ -902,36 +920,32 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     _loadHotels();
   }
 
-  Future<void> _confirmPayment(BookingConfirmation confirmation) async {
-    if (_paymentWhatsappUrl == null &&
-        !_paymentFormKey.currentState!.validate()) {
+  Future<void> _startPaystackCheckout(BookingConfirmation confirmation) async {
+    final checkoutUri = Uri.tryParse(confirmation.checkoutUrl);
+    if (checkoutUri == null ||
+        checkoutUri.scheme != 'https' ||
+        checkoutUri.host != 'checkout.paystack.com') {
+      setState(() => _error = 'The Paystack checkout link is invalid.');
       return;
     }
-    final handoffWindow = whatsapp_popup.openWhatsAppPopup();
+    final checkoutWindow = whatsapp_popup.openWhatsAppPopup();
     setState(() {
-      _submittingPaymentReport = true;
+      _submittingPayment = true;
       _error = null;
     });
     try {
-      _paymentWhatsappUrl ??= await _api.reportPayment(
-        confirmation: confirmation,
-        payerAccountName: _payerAccountNameController.text.trim(),
-        payerAccountNumber: _payerAccountNumberController.text.trim(),
-      );
-      final uri = Uri.tryParse(_paymentWhatsappUrl!);
-      var whatsappOpened =
-          uri != null && handoffWindow?.navigate(uri.toString()) == true;
-      if (uri != null && !whatsappOpened) {
-        whatsappOpened =
-            await (widget.whatsappLauncher?.call(uri) ??
-                launchUrl(uri, mode: LaunchMode.externalApplication));
+      var checkoutOpened =
+          checkoutWindow?.navigate(checkoutUri.toString()) == true;
+      if (!checkoutOpened) {
+        checkoutOpened =
+            await (widget.whatsappLauncher?.call(checkoutUri) ??
+                launchUrl(checkoutUri, mode: LaunchMode.externalApplication));
       }
-      if (!whatsappOpened) {
+      if (!checkoutOpened) {
         if (mounted) {
-          setState(() {
-            _error =
-                'Your payment report is recorded. WhatsApp could not be opened; tap again to retry.';
-          });
+          setState(
+            () => _error = 'Paystack could not be opened. Please retry.',
+          );
         }
       } else if (mounted) {
         setState(() {
@@ -940,19 +954,14 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         });
         _startBookingStatusPolling(confirmation);
       }
-    } on BookingApiException catch (error) {
-      handoffWindow?.close();
-      if (mounted) setState(() => _error = error.message);
     } catch (error, stackTrace) {
-      handoffWindow?.close();
-      debugPrint('WhatsApp payment handoff failed: $error\n$stackTrace');
+      checkoutWindow?.close();
+      debugPrint('Paystack checkout navigation failed: $error\n$stackTrace');
       if (mounted) {
-        setState(
-          () => _error = 'Could not record the payment report. Please retry.',
-        );
+        setState(() => _error = 'Could not open Paystack. Please retry.');
       }
     } finally {
-      if (mounted) setState(() => _submittingPaymentReport = false);
+      if (mounted) setState(() => _submittingPayment = false);
     }
   }
 
@@ -985,6 +994,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       final approved = result['booking_approved'] == true;
       setState(() {
         _bookingApproved = approved;
+        _paymentReceived = result['payment_received'] == true;
+        _controllerWhatsappUrl = result['controller_whatsapp_url']?.toString();
         _bookingReceiptUrl = result['receipt_url']?.toString();
         _bookingStatusError = null;
         if (result['notification_sent'] == true) {
@@ -2117,7 +2128,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             Text(
               _isApartmentPreview
                   ? 'The manager must confirm availability. Your message opens in WhatsApp and is only sent when you tap Send. Do not pay until the manager confirms.'
-                  : 'Your dates will be held for 30 minutes while you transfer payment. Reception confirms your booking after verifying the transfer.',
+                  : 'Your dates will be held for 30 minutes while you complete Paystack checkout. Reception approves your booking after payment is verified.',
               style: const TextStyle(fontSize: 13, height: 1.5),
             ),
             const SizedBox(height: 18),
@@ -2140,7 +2151,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                       ? 'Submitting booking request…'
                       : _isApartmentPreview
                       ? 'Request availability on WhatsApp'
-                      : 'Request booking and get payment details',
+                      : 'Request booking and pay with Paystack',
                 ),
               ),
             ),
@@ -2231,16 +2242,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Your room is held for 30 minutes while you complete the bank transfer. '
-                  'Reception will confirm the booking after verifying payment.',
+                  'Your room is held for 30 minutes while you complete secure Paystack checkout. '
+                  'Reception will approve the booking after payment is verified.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 14),
                 const _InfoNote(
                   icon: Icons.payments_outlined,
                   text:
-                      'Transfer the exact amount to the account below before the hold expires. '
-                      'After paying, tap the WhatsApp button and send the prefilled payment confirmation.',
+                      'Pay the exact amount shown below. You will return to NaijaRooms after payment; your receipt is issued only after Reception approves the booking.',
                 ),
                 const SizedBox(height: 24),
                 _ConfirmationCard(
@@ -2263,33 +2273,9 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                             '${_formatIsoDate(confirmation.checkIn)} – ${_formatIsoDate(confirmation.checkOut)}',
                       ),
                       _DetailRow(
-                        label: 'Total due',
+                        label: 'Paystack total',
                         value: _naira.format(confirmation.amount),
                         emphasized: true,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                _ConfirmationCard(
-                  title: 'Bank transfer details',
-                  child: Column(
-                    children: [
-                      _DetailRow(label: 'Bank', value: confirmation.bankName),
-                      _DetailRow(
-                        label: 'Account name',
-                        value: confirmation.accountName,
-                      ),
-                      _DetailRow(
-                        label: 'Account number',
-                        value: confirmation.accountNumber,
-                        trailing: IconButton(
-                          tooltip: 'Copy account number',
-                          onPressed: () => Clipboard.setData(
-                            ClipboardData(text: confirmation.accountNumber),
-                          ),
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                        ),
                       ),
                     ],
                   ),
@@ -2320,79 +2306,32 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                   const _InfoNote(
                     icon: Icons.mark_email_read_outlined,
                     text:
-                        'The hotel reception has been notified of your request.',
+                        'The hotel Reception has been notified of your request.',
                   )
                 else
                   const _InfoNote(
                     icon: Icons.info_outline_rounded,
-                    text:
-                        'Your request is saved. Contact the hotel reception after payment.',
+                    text: 'Your request is saved. Complete Paystack checkout.',
                   ),
                 const SizedBox(height: 20),
-                const _InfoNote(
-                  icon: Icons.info_outline_rounded,
-                  text:
-                      'Enter the name and account number of the bank account you paid from. '
-                      'Your payment report will be saved for the hotel before WhatsApp opens.',
-                ),
-                const SizedBox(height: 12),
-                Form(
-                  key: _paymentFormKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextFormField(
-                        controller: _payerAccountNameController,
-                        maxLength: 160,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'Sender’s bank account name',
-                          counterText: '',
-                        ),
-                        validator: (value) =>
-                            value == null || value.trim().isEmpty
-                            ? 'Enter the sender’s bank account name'
-                            : null,
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _payerAccountNumberController,
-                        maxLength: 10,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(10),
-                        ],
-                        decoration: const InputDecoration(
-                          labelText: 'Sender’s bank account number',
-                          counterText: '',
-                        ),
-                        validator: (value) =>
-                            value == null ||
-                                !RegExp(r'^\d{10}$').hasMatch(value.trim())
-                            ? 'Enter the sender account number as 10 digits'
-                            : null,
-                      ),
-                      const SizedBox(height: 16),
-                      if (_error != null) _ErrorBanner(message: _error!),
-                      const SizedBox(height: 8),
-                      FilledButton.icon(
-                        onPressed: _submittingPaymentReport
-                            ? null
-                            : () => _confirmPayment(confirmation),
-                        icon: const Icon(Icons.chat_rounded),
-                        label: Text(
-                          _submittingPaymentReport
-                              ? 'Recording payment report…'
-                              : 'Confirm payment on WhatsApp',
-                        ),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF208A62),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 15),
-                        ),
-                      ),
-                    ],
+                if (_error != null) ...[
+                  _ErrorBanner(message: _error!),
+                  const SizedBox(height: 12),
+                ],
+                FilledButton.icon(
+                  onPressed: _submittingPayment
+                      ? null
+                      : () => _startPaystackCheckout(confirmation),
+                  icon: const Icon(Icons.lock_outline_rounded),
+                  label: Text(
+                    _submittingPayment
+                        ? 'Opening Paystack…'
+                        : 'Pay securely with Paystack',
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF208A62),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -2426,7 +2365,9 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 ),
                 const SizedBox(height: 24),
                 Text(
-                  'Please wait for your booking receipt',
+                  _bookingApproved
+                      ? 'Your booking is confirmed'
+                      : 'Please wait for your booking receipt',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
@@ -2436,12 +2377,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                   const SizedBox(height: 12),
                 ],
                 Text(
-                  'Your payment details are recorded. WhatsApp does not send '
-                  'the message automatically. In WhatsApp, review the '
-                  'prefilled message for ${confirmation.hotelName} and tap '
-                  'Send to contact Reception. Return here afterward. Reception '
-                  'must verify your payment and approve the booking before '
-                  'your receipt is issued.',
+                  _paymentReceived
+                      ? 'Paystack confirmed your payment. Reception must approve '
+                            'the booking before your receipt is issued.'
+                      : 'We are waiting for Paystack to verify your payment. '
+                            'Keep this page open; your booking is not confirmed '
+                            'until Reception approves it.',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
@@ -2457,7 +2398,9 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                       _DetailRow(label: 'Hotel', value: confirmation.hotelName),
                       _DetailRow(
                         label: 'Status',
-                        value: 'Waiting for Reception approval',
+                        value: _paymentReceived
+                            ? 'Payment received · awaiting Reception approval'
+                            : 'Awaiting Paystack payment confirmation',
                       ),
                     ],
                   ),
@@ -2466,8 +2409,34 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 const _InfoNote(
                   icon: Icons.info_outline_rounded,
                   text:
-                      'This is not yet a confirmed booking. Keep your reference and wait for the hotel to verify the transfer.',
+                      'A successful Paystack payment does not automatically confirm the room. Keep your reference until Reception approves the booking.',
                 ),
+                if (_controllerWhatsappUrl != null &&
+                    _controllerWhatsappUrl!.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final uri = Uri.tryParse(_controllerWhatsappUrl!);
+                      if (uri == null ||
+                          !await (widget.whatsappLauncher?.call(uri) ??
+                              launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              ))) {
+                        if (mounted) {
+                          setState(
+                            () => _bookingStatusError =
+                                'Payment is verified, but WhatsApp could not be opened. Please retry.',
+                          );
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.chat_rounded),
+                    label: const Text(
+                      'Send payment confirmation to Haidware Controller',
+                    ),
+                  ),
+                ],
                 if (confirmation.pushPublicKey.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _ConfirmationCard(
@@ -3747,13 +3716,11 @@ class _DetailRow extends StatelessWidget {
     required this.label,
     required this.value,
     this.emphasized = false,
-    this.trailing,
   });
 
   final String label;
   final String value;
   final bool emphasized;
-  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -3784,7 +3751,6 @@ class _DetailRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (trailing != null) trailing!,
             ],
           ),
         );
@@ -3888,8 +3854,8 @@ class _TrustFooter extends StatelessWidget {
     const steps = [
       'Only onboarded hotels with active staff are listed.',
       'Explore live available rooms and submit your booking request.',
-      'Pay to the hotel’s approved bank account.',
-      'Confirm your payment with hotel staff on WhatsApp; staff verify payment and approve your booking.',
+      'Pay securely through Paystack.',
+      'Reception approves your booking after Paystack verifies payment.',
       'Hotel staff manage online and physical bookings to keep room availability up to date.',
     ];
 

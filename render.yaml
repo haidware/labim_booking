@@ -25,6 +25,8 @@ services:
         sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
+      - key: HAIDWARE_CONTROLLER_WHATSAPP
+        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

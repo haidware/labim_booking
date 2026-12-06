@@ -77,7 +77,7 @@
         </form>
       </section>
       <section class="data-panel">
-        <div class="panel-heading"><strong>Payment details and Reception notifications</strong><small>Guests receive the transfer details; Reception receives new booking requests by email.</small></div>
+        <div class="panel-heading"><strong>Hotel payout and Reception notifications</strong><small>The Haidware Controller uses these bank details to remit approved Paystack payments. Reception receives new booking requests by email.</small></div>
         <form class="online-settings-form" method="post">
           <input type="hidden" name="action" value="settings">
           <label>Bank name<input name="bank_name" value="{{ booking_settings.get('bank_name', '') }}" maxlength="100" required></label>
@@ -85,7 +85,7 @@
           <label>Account number<input name="account_number" value="{{ booking_settings.get('account_number', '') }}" inputmode="numeric" maxlength="20" required></label>
           <label>Reception WhatsApp number (include country code)<input name="reception_whatsapp" type="tel" value="{{ booking_settings.get('reception_whatsapp', '') }}" placeholder="+2348012345678" maxlength="24" required></label>
           <label>Reception notification email<input name="reception_email" type="email" value="{{ booking_settings.get('reception_email', '') }}" maxlength="254" placeholder="reception@example.com" required></label>
-          <button class="primary-button" type="submit">Save payment and contact details</button>
+          <button class="primary-button" type="submit">Save payout and contact details</button>
         </form>
       </section>
       <section class="data-panel">
@@ -119,19 +119,24 @@
       </section>
 
       {% elif role == 'reception' and page == 'online' %}
-      <h1>Online Booking Requests</h1><p>Pending bank transfers hold the selected dates for 30 minutes. Verify each transfer before confirming it as paid.</p>
+      <h1>Online Booking Requests</h1><p>Unpaid requests hold the selected dates for 30 minutes. Paystack-verified payments remain held until Reception approves the booking.</p>
       <section class="data-panel">
-        <div class="panel-heading"><strong>Awaiting transfer verification</strong><a href="{{ url_for('flutter_booking_app') }}" target="_blank" rel="noopener">Open guest booking page ↗</a></div>
+        <div class="panel-heading"><strong>Awaiting Reception approval</strong><a href="{{ url_for('flutter_booking_app') }}" target="_blank" rel="noopener">Open guest booking page ↗</a></div>
         {% if pending_online_bookings %}
         <div class="table-wrap"><table class="manager-bookings">
-          <thead><tr><th>Reference / Room</th><th>Guest</th><th>Stay</th><th>Amount</th><th>Hold expires</th><th>Action</th></tr></thead>
+          <thead><tr><th>Reference / Room</th><th>Guest</th><th>Stay</th><th>Amount</th><th>Payment</th><th>Action</th></tr></thead>
           <tbody>{% for booking in pending_online_bookings %}
             <tr><td><strong>{{ booking.id }}</strong><small>Room {{ booking.room_number }}</small></td>
               <td><strong>{{ booking.guest_name }}</strong><small>{{ booking.phone }} · {{ booking.email }}</small></td>
               <td><strong>{{ booking.check_in }}</strong><small>to {{ booking.check_out }}</small></td>
-              <td>₦{{ '{:,.0f}'.format(booking.amount) }}</td><td>{{ booking.hold_expires_at }}</td>
+              <td>₦{{ '{:,.0f}'.format(booking.amount) }}</td>
+              <td>{{ 'Paystack payment verified' if booking.payment_status == 'paid' else 'Awaiting Paystack payment' }}</td>
               <td><div class="manager-booking-actions">
-                <form method="post" action="{{ url_for('confirm_online_booking_route', reservation_id=booking.id) }}" onsubmit="return confirm('Confirm that this bank transfer has been received?');"><button class="primary-button" type="submit">Confirm transfer</button></form>
+                {% if booking.payment_status == 'paid' %}
+                <form method="post" action="{{ url_for('confirm_online_booking_route', reservation_id=booking.id) }}" onsubmit="return confirm('Approve this booking and issue the payment receipt?');"><button class="primary-button" type="submit">Approve booking</button></form>
+                {% else %}
+                <button class="secondary-button" type="button" disabled>Payment pending</button>
+                {% endif %}
                 <form method="post" action="{{ url_for('cancel_online_booking_route', reservation_id=booking.id) }}" onsubmit="return confirm('Release this room hold?');"><button class="cancel-button" type="submit">Release</button></form>
               </div></td>
             </tr>

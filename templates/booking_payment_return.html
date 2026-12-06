@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17607a">
+  <title>Payment status · NaijaRooms</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='reference.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='reference_brand.css') }}">
+</head>
+<body class="public-booking-page">
+  <header class="public-booking-header">
+    <a href="{{ url_for('home') }}">NAIJAROOMs</a>
+    <span>{{ booking.hotel_name }} · Booking payment</span>
+  </header>
+  <main class="public-booking-main">
+    <section class="booking-confirmation-card">
+      <h1 id="payment-heading">{{ 'Payment received' if payment_received else 'Checking your payment' }}</h1>
+      <p id="payment-message">
+        {% if payment_received %}
+          Paystack confirmed your ₦{{ '{:,.0f}'.format(booking.amount) }} payment. Reception must approve the booking before your receipt is issued.
+        {% else %}
+          We are verifying your payment with Paystack. Please keep this page open for a moment.
+        {% endif %}
+      </p>
+      <dl>
+        <dt>Booking reference</dt><dd>{{ booking.reference }}</dd>
+        <dt>Hotel</dt><dd>{{ booking.hotel_name }}</dd>
+        <dt>Guest</dt><dd>{{ booking.guest_name }}</dd>
+        <dt>Amount</dt><dd>₦{{ '{:,.0f}'.format(booking.amount) }}</dd>
+        <dt>Booking status</dt><dd id="booking-status">{{ 'Approved' if booking_approved else 'Awaiting Reception approval' }}</dd>
+      </dl>
+      <div id="controller-handoff" {% if not controller_whatsapp_url %}hidden{% endif %}>
+        <p>Your payment is recorded in the Haidware Command Center. You may send the prefilled payment confirmation to Haidware Controller.</p>
+        <a id="controller-whatsapp-link" class="primary-button" href="{{ controller_whatsapp_url or '#' }}" target="_blank" rel="noopener">Send payment confirmation to Haidware Controller on WhatsApp</a>
+      </div>
+      <div id="receipt-link" {% if not receipt_url %}hidden{% endif %}>
+        <p>Reception approved your booking. Your receipt is ready.</p>
+        <a class="primary-button" href="{{ receipt_url or '#' }}">View booking receipt</a>
+      </div>
+      <p id="verification-error" class="account-error" hidden>We could not verify the payment yet. This page will keep checking automatically.</p>
+      <p><a href="{{ url_for('home') }}">Return to NaijaRooms</a></p>
+    </section>
+  </main>
+  <script>
+    (function () {
+      const statusUrl = {{ url_for('public_booking_api_status', token=booking.push_token, _external=True)|tojson }};
+      const heading = document.getElementById('payment-heading');
+      const message = document.getElementById('payment-message');
+      const bookingStatus = document.getElementById('booking-status');
+      const controllerHandoff = document.getElementById('controller-handoff');
+      const controllerLink = document.getElementById('controller-whatsapp-link');
+      const receiptLink = document.getElementById('receipt-link');
+      const verificationError = document.getElementById('verification-error');
+      async function refresh() {
+        try {
+          const response = await fetch(statusUrl, {cache: 'no-store'});
+          if (!response.ok) throw new Error('Status unavailable');
+          const result = await response.json();
+          verificationError.hidden = true;
+          if (result.payment_received) {
+            heading.textContent = 'Payment received';
+            message.textContent = 'Paystack confirmed your payment. Reception must approve the booking before your receipt is issued.';
+            controllerHandoff.hidden = !result.controller_whatsapp_url;
+            if (result.controller_whatsapp_url) controllerLink.href = result.controller_whatsapp_url;
+          }
+          if (result.booking_approved) {
+            bookingStatus.textContent = 'Approved';
+            if (result.receipt_url) {
+              receiptLink.hidden = false;
+              receiptLink.querySelector('a').href = result.receipt_url;
+            }
+          }
+        } catch (_) {
+          verificationError.hidden = false;
+        }
+      }
+      if (!{{ 'true' if payment_received else 'false' }}) refresh();
+      window.setInterval(refresh, 5000);
+    }());
+  </script>
+</body>
+</html>
