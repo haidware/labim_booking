@@ -6,6 +6,12 @@ alter table public.reservations
   add constraint reservations_payment_method_check
   check (payment_method in ('Cash', 'POS', 'Transfer', 'Paystack'));
 
+alter table public.payments
+  drop constraint if exists payments_method_check;
+alter table public.payments
+  add constraint payments_method_check
+  check (method in ('Cash', 'POS', 'Transfer', 'Paystack'));
+
 alter table public.hotels
   add column if not exists pricing_mode text not null default 'discount'
   check (pricing_mode in ('discount', 'flat_rate'));

@@ -42,6 +42,7 @@
         <p>Scan to reopen this verified receipt.</p>
       </div>
       <div class="receipt-actions">
+        <a class="primary-button" href="{{ receipt_pdf_url }}">Download PDF receipt</a>
         <button class="primary-button" type="button" onclick="window.print()">Print / Save as PDF</button>
         <a class="primary-button" href="{{ url_for('home') }}">Return to NaijaRooms</a>
       </div>

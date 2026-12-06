@@ -3,6 +3,7 @@ import csv
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import lru_cache
+from html import escape
 import hmac
 import hashlib
 import io
@@ -24,6 +25,12 @@ from uuid import UUID, uuid4
 from dotenv import load_dotenv
 import qrcode
 from qrcode.image.svg import SvgPathImage
+from reportlab.graphics.shapes import Drawing, Rect
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from flask import (
     Flask,
     Response,
@@ -1431,8 +1438,8 @@ def controller_guest_receipt_whatsapp_url(booking, receipt_url):
         f"Room: {booking['room_type']} ({booking['room_number']})\n"
         f"Stay: {booking['check_in']} to {booking['check_out']}\n"
         f"Amount paid: NGN {int(booking['amount_paid']):,.0f}\n"
-        f"Your QR code receipt: {receipt_url}\n"
-        "You can print or save the receipt as a PDF from that page."
+        f"Your QR code receipt PDF: {receipt_url}\n"
+        "Open this link to view or download your receipt."
     )
     return f"https://wa.me/{phone}?{urlencode({'text': message})}"
 
@@ -3773,15 +3780,28 @@ def booking_push_token(reservation_id, hotel_id):
     })
 
 
-def public_booking_receipt_url(reservation_id, hotel_id):
-    receipt_token = URLSafeTimedSerializer(
+def public_booking_receipt_token(reservation_id, hotel_id):
+    return URLSafeTimedSerializer(
         app.config["SECRET_KEY"], salt="public-booking-receipt"
     ).dumps({
         "reservation_id": str(reservation_id),
         "hotel_id": str(hotel_id),
     })
+
+
+def public_booking_receipt_url(reservation_id, hotel_id):
+    receipt_token = public_booking_receipt_token(reservation_id, hotel_id)
     return url_for(
         "public_booking_receipt",
+        token=receipt_token,
+        _external=True,
+    )
+
+
+def public_booking_receipt_pdf_url(reservation_id, hotel_id):
+    receipt_token = public_booking_receipt_token(reservation_id, hotel_id)
+    return url_for(
+        "public_booking_receipt_pdf",
         token=receipt_token,
         _external=True,
     )
@@ -3798,6 +3818,95 @@ def booking_receipt_qr_data_uri(receipt_url):
     svg = qr.make_image(image_factory=SvgPathImage).to_string()
     encoded_svg = base64.b64encode(svg).decode("ascii")
     return f"data:image/svg+xml;base64,{encoded_svg}"
+
+
+def booking_receipt_qr_drawing(receipt_url):
+    qr = qrcode.QRCode(
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        border=2,
+    )
+    qr.add_data(receipt_url)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    size = 42 * mm
+    module_size = size / len(matrix)
+    drawing = Drawing(size, size)
+    for row_index, row in enumerate(matrix):
+        y = size - (row_index + 1) * module_size
+        for column_index, is_dark in enumerate(row):
+            if is_dark:
+                drawing.add(Rect(
+                    column_index * module_size,
+                    y,
+                    module_size,
+                    module_size,
+                    fillColor=colors.black,
+                    strokeColor=colors.black,
+                    strokeWidth=0,
+                ))
+    return drawing
+
+
+def booking_receipt_pdf(receipt, receipt_url):
+    buffer = io.BytesIO()
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "BookingReceiptTitle",
+        parent=styles["Title"],
+        textColor=colors.HexColor("#17607a"),
+    )
+    label_style = ParagraphStyle(
+        "BookingReceiptLabel",
+        parent=styles["BodyText"],
+        fontName="Helvetica-Bold",
+    )
+    value_style = styles["BodyText"]
+    data = [
+        [
+            Paragraph(escape(label), label_style),
+            Paragraph(escape(str(value)), value_style),
+        ]
+        for label, value in (
+            ("Receipt reference", receipt["reference"]),
+            ("Guest", receipt["guest_name"]),
+            ("Hotel", receipt["hotel_name"]),
+            ("Room", f"{receipt['room_type']} · {receipt['room_number']}"),
+            ("Stay", f"{receipt['check_in']} to {receipt['check_out']}"),
+            ("Payment method", receipt["payment_method"]),
+            ("Amount paid", f"NGN {int(receipt['amount_paid']):,}"),
+        )
+    ]
+    details = Table(data, colWidths=(42 * mm, 118 * mm), hAlign="LEFT")
+    details.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#dce5eb")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story = [
+        Paragraph("Booking receipt", title_style),
+        Paragraph(escape(receipt["hotel_name"]), styles["Heading2"]),
+        Paragraph("Booking confirmed · Payment verified", styles["BodyText"]),
+        Spacer(1, 16),
+        details,
+        Spacer(1, 20),
+        Paragraph("Scan to reopen this verified receipt.", styles["BodyText"]),
+        Spacer(1, 8),
+        booking_receipt_qr_drawing(receipt_url),
+    ]
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=25 * mm,
+        leftMargin=25 * mm,
+        topMargin=22 * mm,
+        bottomMargin=22 * mm,
+        title=f"Booking receipt - {receipt['reference']}",
+    )
+    document.build(story)
+    return buffer.getvalue()
 
 
 def verified_booking_receipt(reservation_id, hotel_id):
@@ -3848,6 +3957,7 @@ def verified_booking_receipt(reservation_id, hotel_id):
         return None
     return {
         "reference": str(reservation["id"]),
+        "hotel_id": str(reservation["hotel_id"]),
         "hotel_name": hotel["name"],
         "guest_name": reservation["guest_name"],
         "room_number": str(reservation["room_number"]),
@@ -5670,9 +5780,7 @@ def online_booking_payment_return():
     )
 
 
-@app.get("/booking/receipt")
-def public_booking_receipt():
-    token = request.args.get("token", "")
+def verified_public_booking_receipt(token):
     try:
         token_data = URLSafeTimedSerializer(
             app.config["SECRET_KEY"], salt="public-booking-receipt"
@@ -5687,13 +5795,42 @@ def public_booking_receipt():
     )
     if not receipt:
         abort(404)
+    return receipt
+
+
+@app.get("/booking/receipt")
+def public_booking_receipt():
+    token = request.args.get("token", "")
+    receipt = verified_public_booking_receipt(token)
     receipt_url = url_for(
         "public_booking_receipt", token=token, _external=True
     )
     return render_template(
         "booking_receipt.html",
         receipt=receipt,
+        receipt_pdf_url=url_for(
+            "public_booking_receipt_pdf", token=token, _external=True
+        ),
         receipt_qr_data_uri=booking_receipt_qr_data_uri(receipt_url),
+    )
+
+
+@app.get("/booking/receipt.pdf")
+def public_booking_receipt_pdf():
+    token = request.args.get("token", "")
+    receipt = verified_public_booking_receipt(token)
+    receipt_url = url_for(
+        "public_booking_receipt", token=token, _external=True
+    )
+    return Response(
+        booking_receipt_pdf(receipt, receipt_url),
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": (
+                "inline; filename=\"booking-receipt-"
+                f"{secure_filename(receipt['reference'])}.pdf\""
+            ),
+        },
     )
 
 
@@ -5879,7 +6016,7 @@ def render_command_center_page(page):
                 and payment["paystack_status"] == "success"
                 and payment["approved"]
             ):
-                receipt_url = public_booking_receipt_url(
+                receipt_url = public_booking_receipt_pdf_url(
                     payment["reservation_id"], payment["hotel_id"]
                 )
                 payment["guest_receipt_whatsapp_url"] = (

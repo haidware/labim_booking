@@ -1492,12 +1492,20 @@ class MultiHotelFlowTests(unittest.TestCase):
                 "/booking/receipt",
                 query_string={"token": token},
             )
+            pdf_response = self.app_module.app.test_client().get(
+                "/booking/receipt.pdf",
+                query_string={"token": token},
+            )
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Receipt Guest", response.data)
         self.assertIn(b"data:image/svg+xml;base64,", response.data)
+        self.assertIn(b"booking/receipt.pdf?token=", response.data)
         self.assertIn(b"Print / Save as PDF", response.data)
         reservation_query.eq.assert_any_call("payment_status", "paid")
+        self.assertEqual(pdf_response.status_code, 200)
+        self.assertEqual(pdf_response.mimetype, "application/pdf")
+        self.assertTrue(pdf_response.data.startswith(b"%PDF-"))
 
     def test_shared_hotel_link_loads_hotel_even_when_no_rooms_are_available(self):
         manager = self.app_module.app.test_client()
@@ -2207,15 +2215,17 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b"12345678", selected_dashboard.data)
         self.assertIn(b"+2348012345678", selected_dashboard.data)
         self.assertIn(b"Send payment confirmation", selected_dashboard.data)
+        self.assertIn(b"Reception approved", selected_dashboard.data)
         self.assertIn(b"Send receipt to guest", selected_dashboard.data)
         self.assertIn(b"wa.me/2348000000000", selected_dashboard.data)
+        self.assertIn(b"receipt.pdf%3Ftoken%3D", selected_dashboard.data)
         self.assertIn(b"Confirm payment sent &amp; open WhatsApp", selected_dashboard.data)
         with self.app_module.app.test_request_context():
             booking_details = self.app_module.online_booking_handoff_details(
                 booking["reference"], hotel_id
             )
             booking_details["amount_paid"] = int(booking_details["amount"])
-            receipt_url = self.app_module.public_booking_receipt_url(
+            receipt_url = self.app_module.public_booking_receipt_pdf_url(
                 booking["reference"], hotel_id
             )
             guest_receipt_url = (
@@ -2226,7 +2236,8 @@ class MultiHotelFlowTests(unittest.TestCase):
         guest_receipt_message = parse_qs(
             urlparse(guest_receipt_url).query
         )["text"][0]
-        self.assertIn("Your QR code receipt:", guest_receipt_message)
+        self.assertIn("Your QR code receipt PDF:", guest_receipt_message)
+        self.assertIn("/booking/receipt.pdf?token=", receipt_url)
         self.assertIn(receipt_url, guest_receipt_message)
         remittance = controller.post(
             remittance_url,

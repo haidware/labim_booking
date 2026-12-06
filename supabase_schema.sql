@@ -44,7 +44,7 @@ create table if not exists public.payments (
   room_number text not null references public.rooms(number),
   amount bigint not null check (amount > 0),
   balance bigint not null check (balance >= 0),
-  method text not null check (method in ('Cash', 'POS', 'Transfer')),
+  method text not null check (method in ('Cash', 'POS', 'Transfer', 'Paystack')),
   received_by text not null,
   created_at timestamptz not null default now()
 );
