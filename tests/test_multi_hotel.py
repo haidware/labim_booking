@@ -2219,9 +2219,15 @@ class MultiHotelFlowTests(unittest.TestCase):
                 query_string={"reference": payment["reference"]},
             )
             self.assertEqual(callback.status_code, 302)
-            guest.get(
-                "/paystack/hotel-booking/callback",
-                query_string={"reference": payment["reference"]},
+            payment_return = guest.get(callback.headers["Location"])
+            self.assertEqual(payment_return.status_code, 200)
+            self.assertIn(
+                b"Send booking confirmation to Controller on WhatsApp",
+                payment_return.data,
+            )
+            self.assertIn(
+                b"https://wa.me/2348012345678?",
+                payment_return.data,
             )
             status = guest.get(
                 "/api/public/booking-status",
@@ -2233,6 +2239,8 @@ class MultiHotelFlowTests(unittest.TestCase):
         )["text"][0]
         self.assertIn("Paystack payment confirmed", message)
         self.assertIn("Paystack Guest", message)
+        self.assertIn("Room: Paystack Suite (101)", message)
+        self.assertIn(f"Stay: {check_in} to {check_out}", message)
 
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:

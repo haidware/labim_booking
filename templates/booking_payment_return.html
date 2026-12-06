@@ -18,7 +18,7 @@
       <h1 id="payment-heading">{{ 'Payment received' if payment_received else 'Checking your payment' }}</h1>
       <p id="payment-message">
         {% if payment_received %}
-          Paystack confirmed your ₦{{ '{:,.0f}'.format(booking.amount) }} payment. Reception must approve the booking before your receipt is issued.
+          Paystack confirmed your ₦{{ '{:,.0f}'.format(booking.amount) }} payment. Send the prefilled booking confirmation to the Controller on WhatsApp below. Reception must approve the booking before your receipt is issued.
         {% else %}
           We are verifying your payment with Paystack. Please keep this page open for a moment.
         {% endif %}
@@ -31,8 +31,8 @@
         <dt>Booking status</dt><dd id="booking-status">{{ 'Approved' if booking_approved else 'Awaiting Reception approval' }}</dd>
       </dl>
       <div id="controller-handoff" {% if not controller_whatsapp_url %}hidden{% endif %}>
-        <p>Your payment is recorded in the Haidware Command Center. You may send the prefilled payment confirmation to Haidware Controller.</p>
-        <a id="controller-whatsapp-link" class="primary-button" href="{{ controller_whatsapp_url or '#' }}" target="_blank" rel="noopener">Send payment confirmation to Haidware Controller on WhatsApp</a>
+        <p>Your payment is recorded in the Haidware Command Center. Send the prefilled booking and payment confirmation to the Controller.</p>
+        <a id="controller-whatsapp-link" class="primary-button" href="{{ controller_whatsapp_url or '#' }}" target="_blank" rel="noopener">Send booking confirmation to Controller on WhatsApp</a>
       </div>
       <div id="receipt-link" {% if not receipt_url %}hidden{% endif %}>
         <p>Reception approved your booking. Your receipt is ready.</p>
@@ -60,7 +60,7 @@
           verificationError.hidden = true;
           if (result.payment_received) {
             heading.textContent = 'Payment received';
-            message.textContent = 'Paystack confirmed your payment. Reception must approve the booking before your receipt is issued.';
+            message.textContent = 'Paystack confirmed your payment. Send the prefilled booking confirmation to the Controller on WhatsApp below. Reception must approve the booking before your receipt is issued.';
             controllerHandoff.hidden = !result.controller_whatsapp_url;
             if (result.controller_whatsapp_url) controllerLink.href = result.controller_whatsapp_url;
           }

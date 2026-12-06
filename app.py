@@ -1487,6 +1487,8 @@ def controller_payment_whatsapp_url(booking, payment):
         f"Hotel: {booking['hotel_name']}\n"
         f"Booking reference: {booking['reference']}\n"
         f"Guest: {booking['guest_name']}\n"
+        f"Room: {booking['room_type']} ({booking['room_number']})\n"
+        f"Stay: {booking['check_in']} to {booking['check_out']}\n"
         f"Amount: NGN {int(payment['amount']) / 100:,.2f}\n"
         f"Paystack reference: {payment['reference']}\n"
         "Please review this booking in the Haidware Command Center."

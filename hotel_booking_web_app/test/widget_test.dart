@@ -15,6 +15,7 @@ import 'package:flutter/material.dart'
         SizedBox,
         Text,
         TextFormField,
+        ValueKey,
         Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -524,7 +525,8 @@ void main() {
     await tester.tap(find.text('View Events'));
     await tester.pumpAndSettle();
     expect(find.text('Test Festival'), findsOneWidget);
-    expect(find.text('Book event'), findsNothing);
+    expect(find.byKey(const ValueKey('event-image-event-1')), findsOneWidget);
+    expect(find.text('Book a room for this event'), findsOneWidget);
     expect(find.text('Choose package'), findsNothing);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
@@ -539,6 +541,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Guest details'), findsOneWidget);
     expect(find.textContaining('Event selected:'), findsNothing);
+  });
+
+  testWidgets('event modal package link opens package room booking', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _PremiumBookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('View Events'));
+    await tester.tap(find.text('View Events'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('event-image-event-1')), findsOneWidget);
+    expect(find.text('Book a room with this package'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Book a room with this package'));
+    await tester.tap(find.text('Book a room with this package'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastLoadedEventId, 'event-1');
+    expect(find.text('Premium package: Festival Premium'), findsOneWidget);
+    await tester.ensureVisible(find.text('Select this room'));
+    await tester.tap(find.text('Select this room'));
+    await tester.pumpAndSettle();
+    expect(find.text('Guest details'), findsOneWidget);
+    expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
   });
 
   testWidgets('Controller package link carries the package into room selection', (
@@ -1674,13 +1717,15 @@ void main() {
 
       var installPromptDismissed = false;
       var whatsappLaunchCount = 0;
+      final launchedUris = <Uri>[];
       final api = _BookingFlowApi();
       await tester.pumpWidget(
         HotelBookingApp(
           bookingPage: HotelBookingPage(
             api: api,
-            whatsappLauncher: (_) async {
+            whatsappLauncher: (uri) async {
               whatsappLaunchCount++;
+              launchedUris.add(uri);
               return true;
             },
             pushSubscriptionCreator: (_) async =>
@@ -1769,6 +1814,7 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(whatsappLaunchCount, 1);
+      expect(launchedUris.first.host, 'checkout.paystack.com');
       expect(find.text('Please wait for your booking receipt'), findsOneWidget);
       expect(
         find.text('Awaiting Paystack payment confirmation'),
@@ -1784,21 +1830,23 @@ void main() {
       await tester.pump(const Duration(seconds: 15));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('Paystack confirmed your payment'),
+        find.textContaining('Your Paystack payment is confirmed'),
         findsOneWidget,
       );
+      expect(find.text('Payment received'), findsOneWidget);
       expect(
-        find.text('Send payment confirmation to Haidware Controller'),
+        find.text('Send booking confirmation to Controller on WhatsApp'),
         findsOneWidget,
       );
       await tester.ensureVisible(
-        find.text('Send payment confirmation to Haidware Controller'),
+        find.text('Send booking confirmation to Controller on WhatsApp'),
       );
       await tester.tap(
-        find.text('Send payment confirmation to Haidware Controller'),
+        find.text('Send booking confirmation to Controller on WhatsApp'),
       );
       await tester.pumpAndSettle();
       expect(whatsappLaunchCount, 2);
+      expect(launchedUris.last.host, 'wa.me');
       expect(
         find.text('Enable notifications for this booking'),
         findsOneWidget,
@@ -1816,7 +1864,7 @@ void main() {
       );
       expect(api.savedPushToken, 'signed-push-token');
       expect(api.savedPushSubscription, contains('"endpoint"'));
-      expect(find.text('Please wait for your booking receipt'), findsOneWidget);
+      expect(find.text('Payment received'), findsOneWidget);
       api.bookingApproved = true;
       await tester.pump(const Duration(seconds: 15));
       await tester.pumpAndSettle();
@@ -1830,7 +1878,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('Send payment confirmation to Haidware Controller'),
+        find.text('Send booking confirmation to Controller on WhatsApp'),
         findsNothing,
       );
       expect(tester.takeException(), isNull);

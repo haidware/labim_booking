@@ -652,6 +652,10 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       builder: (dialogContext) => _HotelEventsDialog(
         hotelName: hotel.name,
         loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
+        onBookEvent: (event, packageId) async {
+          Navigator.of(dialogContext).pop();
+          await _openEventBooking(hotel, event, packageId: packageId);
+        },
       ),
     );
   }
@@ -2669,6 +2673,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 Text(
                   _bookingApproved
                       ? 'Your booking is confirmed'
+                      : _paymentReceived
+                      ? 'Payment received'
                       : 'Please wait for your booking receipt',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineMedium,
@@ -2680,8 +2686,10 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 ],
                 Text(
                   _paymentReceived
-                      ? 'Paystack confirmed your payment. Reception must approve '
-                            'the booking before your receipt is issued.'
+                      ? 'Your Paystack payment is confirmed. Send your prefilled '
+                            'booking confirmation to the Controller on WhatsApp '
+                            'below. Reception will approve the booking before '
+                            'issuing your receipt.'
                       : 'We are waiting for Paystack to verify your payment. '
                             'Keep this page open; your booking is not confirmed '
                             'until Reception approves it.',
@@ -2708,10 +2716,11 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                   ),
                 ),
                 const SizedBox(height: 16),
-                const _InfoNote(
+                _InfoNote(
                   icon: Icons.info_outline_rounded,
-                  text:
-                      'A successful Paystack payment does not automatically confirm the room. Keep your reference until Reception approves the booking.',
+                  text: _paymentReceived
+                      ? 'Your booking is not confirmed until Reception approves it. Keep your reference until then.'
+                      : 'A successful Paystack payment does not automatically confirm the room. Keep your reference until Reception approves the booking.',
                 ),
                 if (_controllerWhatsappUrl != null &&
                     _controllerWhatsappUrl!.isNotEmpty) ...[
@@ -2735,7 +2744,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                     },
                     icon: const Icon(Icons.chat_rounded),
                     label: const Text(
-                      'Send payment confirmation to Haidware Controller',
+                      'Send booking confirmation to Controller on WhatsApp',
                     ),
                   ),
                 ],
@@ -3203,10 +3212,15 @@ class _EventPremiumPackagesDialog extends StatelessWidget {
 }
 
 class _HotelEventsDialog extends StatefulWidget {
-  const _HotelEventsDialog({required this.hotelName, required this.loadEvents});
+  const _HotelEventsDialog({
+    required this.hotelName,
+    required this.loadEvents,
+    required this.onBookEvent,
+  });
 
   final String hotelName;
   final Future<List<HotelEvent>> Function() loadEvents;
+  final Future<void> Function(HotelEvent event, String? packageId) onBookEvent;
 
   @override
   State<_HotelEventsDialog> createState() => _HotelEventsDialogState();
@@ -3273,6 +3287,31 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (event.imageUrl.isNotEmpty) ...[
+                          ClipRRect(
+                            key: ValueKey('event-image-${event.id}'),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.network(
+                              event.imageUrl,
+                              width: double.infinity,
+                              height: 160,
+                              fit: BoxFit.cover,
+                              semanticLabel: event.title,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  Container(
+                                    height: 160,
+                                    color: const Color(0xFFE8EEF0),
+                                    alignment: Alignment.center,
+                                    child: const Icon(
+                                      Icons.event_rounded,
+                                      size: 38,
+                                      color: Color(0xFF71868C),
+                                    ),
+                                  ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         Text(
                           event.title,
                           style: Theme.of(context).textTheme.titleMedium
@@ -3288,8 +3327,45 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
                         ],
                         if (event.premiumPackages.isNotEmpty) ...[
                           const SizedBox(height: 8),
-                          Text(
-                            'Premium packages: ${event.premiumPackages.map((package) => package.name).join(', ')}',
+                          for (final package in event.premiumPackages) ...[
+                            Text(
+                              package.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (package.description.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(package.description),
+                            ],
+                            const SizedBox(height: 6),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  unawaited(
+                                    widget.onBookEvent(event, package.id),
+                                  );
+                                },
+                                icon: const Icon(Icons.hotel_rounded),
+                                label: const Text(
+                                  'Book a room with this package',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                        ] else ...[
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: () {
+                                unawaited(widget.onBookEvent(event, null));
+                              },
+                              icon: const Icon(Icons.hotel_rounded),
+                              label: const Text('Book a room for this event'),
+                            ),
                           ),
                         ],
                       ],
