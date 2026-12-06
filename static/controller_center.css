@@ -313,7 +313,21 @@
   gap: 5px;
 }
 
-.controller-page-content .event-package-card input:not([type="hidden"]),
+.controller-page-content .event-package-card .event-partner-fee-toggle {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+}
+
+.controller-page-content .event-package-card .event-partner-fee-toggle input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+}
+
+.controller-page-content .event-package-card input:not([type="hidden"]):not([type="checkbox"]),
 .controller-page-content .event-package-card textarea,
 .controller-page-content .event-package-charge input,
 .controller-page-content .event-package-links input {

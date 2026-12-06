@@ -1888,6 +1888,19 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()["discount_cancelled_at"]
             self.assertIsNotNone(cancelled_at)
 
+    def test_event_partner_fee_requires_controller_selection(self):
+        package_form = {
+            "package_count": "1",
+            "packages[0][name]": "Premium Festival",
+            "packages[0][partner_fee]": "12000",
+        }
+        package = self.app_module.parse_event_packages(package_form)[0]
+        self.assertEqual(package["partner_fee"], 0)
+
+        package_form["packages[0][partner_fee_enabled]"] = "1"
+        package = self.app_module.parse_event_packages(package_form)[0]
+        self.assertEqual(package["partner_fee"], 12000)
+
     def test_hotel_event_rates_apply_only_after_event_selection(self):
         manager = self.app_module.app.test_client()
         hotel_id = self.register_hotel(
@@ -1934,6 +1947,7 @@ class MultiHotelFlowTests(unittest.TestCase):
                 "packages[0][name]": "Premium Festival",
                 "packages[0][description]": "Includes event entry.",
                 "packages[0][ticket_fee]": "7000",
+                "packages[0][partner_fee_enabled]": "1",
                 "packages[0][partner_fee]": "12000",
                 "packages[0][charge_count]": "1",
                 "packages[0][charges][0][name]": "Festival shuttle",
@@ -1965,6 +1979,11 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b"Summer Festival", event_dashboard.data)
         self.assertIn(b'value="42000"', event_dashboard.data)
         self.assertIn(b"Premium Festival booking link", event_dashboard.data)
+        self.assertIn(b"Include guaranteed partner fee", event_dashboard.data)
+        self.assertIn(
+            b'data-package-field="partner_fee_enabled" value="1" checked',
+            event_dashboard.data,
+        )
         self.assertIn(f"event={event_id}".encode(), event_dashboard.data)
         self.assertIn(
             b"package=17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",

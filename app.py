@@ -494,7 +494,11 @@ def parse_event_packages(form):
         name = form_text(form.get(f"{prefix}[name]"))
         description = form_text(form.get(f"{prefix}[description]"))
         ticket_fee_text = form_text(form.get(f"{prefix}[ticket_fee]"))
-        partner_fee_text = form_text(form.get(f"{prefix}[partner_fee]"))
+        partner_fee_enabled = form.get(f"{prefix}[partner_fee_enabled]") == "1"
+        partner_fee_text = (
+            form_text(form.get(f"{prefix}[partner_fee]"))
+            if partner_fee_enabled else ""
+        )
         package_id = form_text(form.get(f"{prefix}[id]"))
         try:
             charge_count = int(
