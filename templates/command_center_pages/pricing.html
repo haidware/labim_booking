@@ -1,0 +1,63 @@
+<section class="data-panel" id="hotel-pricing">
+  <div class="panel-heading">
+    <strong>Hotel booking pricing</strong>
+    <small>Choose discount pricing or event booking rates by room category. Only one pricing mode is active for a hotel at a time.</small>
+  </div>
+  {% if hotels %}
+  {% for hotel in hotels %}
+  <div class="table-wrap">
+    <h3>{{ hotel.name }} · {{ 'Event booking rates active' if hotel.pricing_mode == 'flat_rate' else hotel.discount_status }}</h3>
+    <details {% if hotel.pricing_mode != 'flat_rate' %}open{% endif %}>
+      <summary>Discount</summary>
+      <p>Discount applies to booking requests submitted during the inclusive date range; guests may stay later.</p>
+      <form method="post" action="{{ url_for('save_command_center_hotel_discount', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <label>Discount percentage
+          <input type="number" name="discount_percent" min="1" max="99" step="1" value="{{ hotel.discount_percent or '' }}" required>
+        </label>
+        <label>Starts on
+          <input type="date" name="discount_start_date" value="{{ hotel.discount_start_date or today }}" required>
+        </label>
+        <label>Ends on
+          <input type="date" name="discount_end_date" value="{{ hotel.discount_end_date or today }}" required>
+        </label>
+        <button class="primary-button" type="submit">Save and activate discount</button>
+      </form>
+      {% if hotel.discount_percent and not hotel.discount_cancelled_at %}
+      <form method="post" action="{{ url_for('cancel_command_center_hotel_discount', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <button class="secondary-button" type="submit">Cancel discount</button>
+      </form>
+      {% endif %}
+    </details>
+    <details {% if hotel.pricing_mode == 'flat_rate' %}open{% endif %}>
+      <summary>Event booking rates</summary>
+      <p>Set the event dates and rate for each selected room category. Rates apply per room for each night only when the guest's entire stay falls within the event dates. Unselected categories keep their Manager-set rates.</p>
+      {% if hotel.room_categories %}
+      <form method="post" action="{{ url_for('save_command_center_hotel_flat_rates', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <label>Event starts
+          <input type="date" name="event_start_date" value="{{ hotel.flat_rate_event_start_date }}" required>
+        </label>
+        <label>Event ends
+          <input type="date" name="event_end_date" value="{{ hotel.flat_rate_event_end_date }}" required>
+        </label>
+        {% for category in hotel.room_categories %}
+        <label>
+          <input type="checkbox" name="selected_room_types" value="{{ category }}" {% if category in hotel.flat_rate_by_type %}checked{% endif %}>
+          {{ category }} · Event booking rate (₦)
+          <input type="number" name="event_booking_rate_{{ loop.index0 }}" min="1" max="1000000000" step="1" value="{{ hotel.flat_rate_by_type.get(category, '') }}">
+        </label>
+        {% endfor %}
+        <button class="primary-button" type="submit">Save and activate event booking rates</button>
+      </form>
+      {% else %}
+      <p class="empty-state">This hotel has no room categories yet. Room categories come from the room names set by the hotel Manager.</p>
+      {% endif %}
+    </details>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="empty-state">Register a hotel before configuring pricing.</p>
+  {% endif %}
+</section>

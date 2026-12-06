@@ -357,6 +357,13 @@ def command_center_hotels():
         hotel["pricing_mode"] = hotel.get("pricing_mode") or "discount"
         hotel["room_categories"] = hotel_room_categories(hotel["id"])
         hotel["flat_rates"] = hotel_flat_rates(hotel["id"])
+        first_event_rate = hotel["flat_rates"][0] if hotel["flat_rates"] else {}
+        hotel["flat_rate_event_start_date"] = first_event_rate.get(
+            "event_start_date", date.today().isoformat()
+        )
+        hotel["flat_rate_event_end_date"] = first_event_rate.get(
+            "event_end_date", date.today().isoformat()
+        )
     return hotels
 
 
@@ -378,17 +385,18 @@ def hotel_room_categories(hotel_id):
 def hotel_flat_rates(hotel_id):
     if SUPABASE_ENABLED:
         return get_supabase_admin().table("hotel_flat_rates").select(
-            "room_type, nightly_rate"
+            "room_type, nightly_rate, event_start_date, event_end_date"
         ).eq("hotel_id", hotel_id).order("room_type").execute().data
     rows = get_db().execute(
-        """SELECT room_type, nightly_rate FROM hotel_flat_rates
+        """SELECT room_type, nightly_rate, event_start_date, event_end_date
+        FROM hotel_flat_rates
         WHERE hotel_id = ? ORDER BY room_type""",
         (hotel_id,),
     ).fetchall()
     return [dict(row) for row in rows]
 
 
-def hotel_pricing_rules(hotel_id):
+def hotel_pricing_rules(hotel_id, check_in=None, check_out=None):
     if SUPABASE_ENABLED:
         rows = get_supabase_admin().table("hotels").select(
             "pricing_mode, discount_percent, discount_start_date, "
@@ -404,10 +412,18 @@ def hotel_pricing_rules(hotel_id):
         hotel = dict(row) if row else None
     if not hotel:
         return {"mode": "discount", "discount_percent": 0, "flat_rates": {}}
-    flat_rates = {
-        row["room_type"]: int(row["nightly_rate"])
-        for row in hotel_flat_rates(hotel_id)
-    } if hotel.get("pricing_mode") == "flat_rate" else {}
+    flat_rates = {}
+    if (
+        hotel.get("pricing_mode") == "flat_rate"
+        and check_in is not None
+        and check_out is not None
+    ):
+        final_stay_night = check_out - timedelta(days=1)
+        for rate in hotel_flat_rates(hotel_id):
+            event_start = date.fromisoformat(str(rate["event_start_date"]))
+            event_end = date.fromisoformat(str(rate["event_end_date"]))
+            if check_in >= event_start and final_stay_night <= event_end:
+                flat_rates[rate["room_type"]] = int(rate["nightly_rate"])
     return {
         "mode": hotel.get("pricing_mode") or "discount",
         "discount_percent": active_hotel_discount_percent(
@@ -1757,8 +1773,11 @@ def init_db():
             hotel_id TEXT NOT NULL,
             room_type TEXT NOT NULL,
             nightly_rate INTEGER NOT NULL CHECK (nightly_rate > 0),
+            event_start_date TEXT NOT NULL,
+            event_end_date TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            PRIMARY KEY (hotel_id, room_type)
+            PRIMARY KEY (hotel_id, room_type),
+            CHECK (event_start_date <= event_end_date)
         );
         CREATE TABLE IF NOT EXISTS hotel_registration_codes (
             hotel_number INTEGER PRIMARY KEY,
@@ -1975,6 +1994,22 @@ def init_db():
     if "pricing_mode" not in hotel_columns:
         db.execute(
             "ALTER TABLE hotels ADD COLUMN pricing_mode TEXT NOT NULL DEFAULT 'discount'"
+        )
+    flat_rate_columns = {
+        column["name"]
+        for column in db.execute("PRAGMA table_info(hotel_flat_rates)")
+    }
+    if "event_start_date" not in flat_rate_columns:
+        db.execute("ALTER TABLE hotel_flat_rates ADD COLUMN event_start_date TEXT")
+        db.execute(
+            "UPDATE hotel_flat_rates SET event_start_date = ?",
+            (date.today().isoformat(),),
+        )
+    if "event_end_date" not in flat_rate_columns:
+        db.execute("ALTER TABLE hotel_flat_rates ADD COLUMN event_end_date TEXT")
+        db.execute(
+            "UPDATE hotel_flat_rates SET event_end_date = ?",
+            (date.today().isoformat(),),
         )
     next_hotel_number = db.execute(
         "SELECT COALESCE(MAX(hotel_number), 0) + 1 FROM hotels"
@@ -2557,7 +2592,7 @@ def available_online_rooms(check_in, check_out, hotel_id=None):
                 break
         if not collision:
             available.append(room)
-    pricing = hotel_pricing_rules(hotel_id)
+    pricing = hotel_pricing_rules(hotel_id, check_in, check_out)
     for room in available:
         original_rate = int(room["rate"])
         room["original_rate"] = original_rate
@@ -3231,7 +3266,7 @@ def create_online_booking(form):
             raise BookingAvailabilityConflict(
                 "This room is no longer available for online booking."
             )
-        pricing = hotel_pricing_rules(hotel_id)
+        pricing = hotel_pricing_rules(hotel_id, check_in, check_out)
         room["original_rate"] = int(room_status["rate"])
         flat_rate = pricing["flat_rates"].get(room["type"])
         room["discount_percent"] = pricing["discount_percent"]
@@ -4245,7 +4280,9 @@ def require_workspace_login():
     }:
         return None
     if endpoint in {
-        "command_center", "command_center_payment_reports", "issue_hotel_id",
+        "command_center", "command_center_registrations",
+        "command_center_traffic", "command_center_pricing",
+        "command_center_payments", "command_center_payment_reports", "issue_hotel_id",
         "command_center_apartments", "save_command_center_apartment",
         "create_shortlet_video_upload", "save_command_center_hotel_discount",
         "save_command_center_hotel_flat_rates",
@@ -5276,15 +5313,7 @@ def public_booking_receipt():
     return render_template("booking_receipt.html", receipt=receipt)
 
 
-@app.get("/commandcenter")
-def command_center():
-    reporting_month = request.args.get(
-        "month", date.today().strftime("%Y-%m")
-    )
-    try:
-        reporting_month_bounds(reporting_month)
-    except ValueError as error:
-        return str(error), 400
+def command_center_hotels_for_display():
     hotels = []
     for hotel in command_center_hotels():
         hotel["flat_rate_by_type"] = {
@@ -5296,92 +5325,181 @@ def command_center():
             "hotel_code": f"HOTEL-{int(hotel['hotel_number']):04d}",
             "discount_status": command_center_discount_status(hotel),
         })
-    apartments = []
-    traffic_error = None
-    traffic_totals = {
-        "hotel": zero_listing_traffic(),
-        "apartment": zero_listing_traffic(),
+    return hotels
+
+
+def render_command_center_page(page):
+    page_details = {
+        "overview": (
+            "Command Center",
+            "Platform overview",
+            "Choose a Controller workspace to manage one part of the platform at a time.",
+        ),
+        "registrations": (
+            "Hotel registrations",
+            "Hotel registrations",
+            "Issue one-time registration IDs and review registered hotels.",
+        ),
+        "traffic": (
+            "Listing traffic",
+            "Listing traffic",
+            "Compare hotel and apartment listing views and unique visitors.",
+        ),
+        "pricing": (
+            "Hotel pricing",
+            "Hotel booking pricing",
+            "Manage hotel discounts and event booking rates by room category.",
+        ),
+        "payments": (
+            "Hotel payments",
+            "Hotel payments and reports",
+            "Review verified Paystack payments, remittances, and guest payment reports.",
+        ),
     }
-    try:
-        apartments = shortlet_listings()
-        traffic_by_listing = {}
-        for row in command_center_listing_traffic():
-            listing_type = row["listing_type"]
-            if row["listing_id"] is None:
-                traffic_totals[listing_type] = {
-                    key: int(row.get(key) or 0)
-                    for key in traffic_totals[listing_type]
-                }
-            else:
-                traffic_by_listing[
-                    (listing_type, str(row["listing_id"]))
-                ] = row
-        for listing_type, listings in (
-            ("hotel", hotels),
-            ("apartment", apartments),
-        ):
-            for listing in listings:
-                listing["traffic"] = {
-                    **zero_listing_traffic(),
-                    **traffic_by_listing.get(
-                        (listing_type, str(listing["id"])), {}
-                    ),
-                }
-    except Exception:
-        app.logger.exception("Could not load listing traffic for Command Center.")
-        traffic_error = (
-            "Traffic analytics are unavailable. Verify that "
-            "supabase_hotel_traffic_migration.sql has been applied to the "
-            "Rooms Supabase project."
-        )
-    selected_hotel_id = request.args.get("hotel_id", "").strip()
-    selected_hotel = next(
-        (hotel for hotel in hotels if hotel["id"] == selected_hotel_id),
-        None,
-    )
-    if selected_hotel_id and selected_hotel is None:
+    if page not in page_details:
         abort(404)
+    document_title, heading, description = page_details[page]
+    page_context = {}
+    if page in {"registrations", "pricing"}:
+        page_context["hotels"] = command_center_hotels_for_display()
+    if page == "registrations":
+        page_context["issued_hotel_ids"] = command_center_hotel_ids()
+    elif page == "traffic":
+        hotels = command_center_hotels_for_display()
+        apartments = []
+        traffic_error = None
+        traffic_totals = {
+            "hotel": zero_listing_traffic(),
+            "apartment": zero_listing_traffic(),
+        }
+        try:
+            apartments = shortlet_listings()
+            traffic_by_listing = {}
+            for row in command_center_listing_traffic():
+                listing_type = row["listing_type"]
+                if row["listing_id"] is None:
+                    traffic_totals[listing_type] = {
+                        key: int(row.get(key) or 0)
+                        for key in traffic_totals[listing_type]
+                    }
+                else:
+                    traffic_by_listing[
+                        (listing_type, str(row["listing_id"]))
+                    ] = row
+            for listing_type, listings in (
+                ("hotel", hotels),
+                ("apartment", apartments),
+            ):
+                for listing in listings:
+                    listing["traffic"] = {
+                        **zero_listing_traffic(),
+                        **traffic_by_listing.get(
+                            (listing_type, str(listing["id"])), {}
+                        ),
+                    }
+        except Exception:
+            app.logger.exception(
+                "Could not load listing traffic for Controller page."
+            )
+            traffic_error = (
+                "Traffic analytics are unavailable. Verify that "
+                "supabase_hotel_traffic_migration.sql has been applied to the "
+                "Rooms Supabase project."
+            )
+        page_context.update({
+            "hotels": hotels,
+            "apartments": apartments,
+            "traffic_error": traffic_error,
+            "traffic_totals": traffic_totals,
+            "traffic_periods": [
+                {
+                    "label": "All time",
+                    "views": "views_all_time",
+                    "visitors": "visitors_all_time",
+                },
+                {
+                    "label": "Today",
+                    "views": "views_today",
+                    "visitors": "visitors_today",
+                },
+                {
+                    "label": "7 days",
+                    "views": "views_7_days",
+                    "visitors": "visitors_7_days",
+                },
+                {
+                    "label": "30 days",
+                    "views": "views_30_days",
+                    "visitors": "visitors_30_days",
+                },
+            ],
+        })
+    elif page == "payments":
+        reporting_month = request.args.get(
+            "month", date.today().strftime("%Y-%m")
+        )
+        try:
+            reporting_month_bounds(reporting_month)
+        except ValueError as error:
+            return str(error), 400
+        hotels = command_center_hotels_for_display()
+        selected_hotel_id = request.args.get("hotel_id", "").strip()
+        selected_hotel = next(
+            (hotel for hotel in hotels if hotel["id"] == selected_hotel_id),
+            None,
+        )
+        if selected_hotel_id and selected_hotel is None:
+            abort(404)
+        page_context.update({
+            "hotels": hotels,
+            "selected_hotel": selected_hotel,
+            "selected_hotel_id": selected_hotel_id,
+            "reporting_month": reporting_month,
+            "handoff_events": recent_whatsapp_handoffs(
+                hotel_id=selected_hotel_id or None,
+                month=reporting_month,
+            ),
+            "booking_payments": command_center_booking_payments(),
+        })
     return render_template(
         "command_center.html",
-        handoff_events=recent_whatsapp_handoffs(
-            hotel_id=selected_hotel_id or None,
-            month=reporting_month,
-        ),
-        booking_payments=command_center_booking_payments(),
-        hotels=hotels,
-        apartments=apartments,
-        traffic_error=traffic_error,
-        traffic_totals=traffic_totals,
-        traffic_periods=[
-            {
-                "label": "All time",
-                "views": "views_all_time",
-                "visitors": "visitors_all_time",
-            },
-            {
-                "label": "Today",
-                "views": "views_today",
-                "visitors": "visitors_today",
-            },
-            {
-                "label": "7 days",
-                "views": "views_7_days",
-                "visitors": "visitors_7_days",
-            },
-            {
-                "label": "30 days",
-                "views": "views_30_days",
-                "visitors": "visitors_30_days",
-            },
-        ],
-        selected_hotel=selected_hotel,
-        selected_hotel_id=selected_hotel_id,
-        issued_hotel_ids=command_center_hotel_ids(),
-        reporting_month=reporting_month,
+        document_title=document_title,
+        controller_page=page,
+        controller_heading=heading,
+        controller_description=description,
+        controller_page_template=f"command_center_pages/{page}.html",
         controller_csrf_token=session.setdefault(
             "controller_csrf_token", secrets.token_urlsafe(32)
         ),
+        **page_context,
     )
+
+
+@app.get("/commandcenter")
+def command_center():
+    if "month" in request.args or "hotel_id" in request.args:
+        return command_center_payments()
+    return render_command_center_page("overview")
+
+
+@app.get("/commandcenter/registrations")
+def command_center_registrations():
+    return render_command_center_page("registrations")
+
+
+@app.get("/commandcenter/traffic")
+def command_center_traffic():
+    return render_command_center_page("traffic")
+
+
+@app.get("/commandcenter/pricing")
+def command_center_pricing():
+    return render_command_center_page("pricing")
+
+
+@app.get("/commandcenter/payments")
+def command_center_payments():
+    return render_command_center_page("payments")
 
 
 @app.post("/commandcenter/hotels/<hotel_id>/discount")
@@ -5391,7 +5509,7 @@ def save_command_center_hotel_discount(hotel_id):
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     if not any(hotel["id"] == hotel_id for hotel in command_center_hotels()):
         abort(404)
     try:
@@ -5402,10 +5520,10 @@ def save_command_center_hotel_discount(hotel_id):
         ends_on = date.fromisoformat(ends_on_text)
     except (TypeError, ValueError):
         flash("Enter a discount percentage and valid start and end dates.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     if not 1 <= percent <= 99:
         flash("Discount must be between 1% and 99%.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     if (
         starts_on.isoformat() != starts_on_text
         or ends_on.isoformat() != ends_on_text
@@ -5413,7 +5531,7 @@ def save_command_center_hotel_discount(hotel_id):
         or ends_on < date.today()
     ):
         flash("Choose a valid promotion date range that has not ended.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     values = {
         "discount_percent": percent,
         "discount_start_date": starts_on.isoformat(),
@@ -5441,7 +5559,7 @@ def save_command_center_hotel_discount(hotel_id):
             abort(404)
         get_db().commit()
     flash("Hotel discount saved.", "success")
-    return redirect(url_for("command_center"))
+    return redirect(url_for("command_center_pricing"))
 
 
 @app.post("/commandcenter/hotels/<hotel_id>/flat-rates")
@@ -5451,9 +5569,25 @@ def save_command_center_hotel_flat_rates(hotel_id):
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     if not any(hotel["id"] == hotel_id for hotel in command_center_hotels()):
         abort(404)
+
+    start_date_text = form_text(request.form.get("event_start_date"))
+    end_date_text = form_text(request.form.get("event_end_date"))
+    try:
+        start_date = date.fromisoformat(start_date_text)
+        end_date = date.fromisoformat(end_date_text)
+    except ValueError:
+        flash("Choose valid event start and end dates.", "error")
+        return redirect(url_for("command_center_pricing"))
+    if (
+        start_date.isoformat() != start_date_text
+        or end_date.isoformat() != end_date_text
+        or start_date > end_date
+    ):
+        flash("The event end date must be on or after its start date.", "error")
+        return redirect(url_for("command_center_pricing"))
 
     categories = hotel_room_categories(hotel_id)
     selected_categories = request.form.getlist("selected_room_types")
@@ -5461,25 +5595,32 @@ def save_command_center_hotel_flat_rates(hotel_id):
         category not in categories for category in selected_categories
     ) or len(set(selected_categories)) != len(selected_categories):
         flash("Select at least one valid room category.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
 
     selected_rates = []
     try:
         for index, category in enumerate(categories):
             if category not in selected_categories:
                 continue
-            rate = int(form_text(request.form.get(f"nightly_rate_{index}")))
+            rate = int(
+                form_text(request.form.get(f"event_booking_rate_{index}"))
+            )
             if not 1 <= rate <= 1_000_000_000:
                 raise ValueError
             selected_rates.append({
                 "hotel_id": hotel_id,
                 "room_type": category,
                 "nightly_rate": rate,
+                "event_start_date": start_date.isoformat(),
+                "event_end_date": end_date.isoformat(),
                 "updated_at": now_iso(),
             })
     except (TypeError, ValueError):
-        flash("Enter a valid nightly price for each selected room category.", "error")
-        return redirect(url_for("command_center"))
+        flash(
+            "Enter a valid event booking rate for each selected room category.",
+            "error",
+        )
+        return redirect(url_for("command_center_pricing"))
 
     if SUPABASE_ENABLED:
         client = get_supabase_admin()
@@ -5503,8 +5644,10 @@ def save_command_center_hotel_flat_rates(hotel_id):
         db.execute("DELETE FROM hotel_flat_rates WHERE hotel_id = ?", (hotel_id,))
         db.executemany(
             """INSERT INTO hotel_flat_rates
-            (hotel_id, room_type, nightly_rate, updated_at)
-            VALUES (:hotel_id, :room_type, :nightly_rate, :updated_at)""",
+            (hotel_id, room_type, nightly_rate, event_start_date,
+             event_end_date, updated_at)
+            VALUES (:hotel_id, :room_type, :nightly_rate, :event_start_date,
+             :event_end_date, :updated_at)""",
             selected_rates,
         )
         result = db.execute(
@@ -5516,7 +5659,7 @@ def save_command_center_hotel_flat_rates(hotel_id):
             abort(404)
         db.commit()
     flash("Hotel flat rates saved.", "success")
-    return redirect(url_for("command_center"))
+    return redirect(url_for("command_center_pricing"))
 
 
 @app.post("/commandcenter/hotel-payments/<reference>/remit")
@@ -5526,12 +5669,12 @@ def mark_hotel_booking_remitted_route(reference):
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_payments"))
     try:
         whatsapp_url = record_hotel_booking_remittance(reference)
     except ValueError as error:
         flash(str(error), "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_payments"))
     return redirect(whatsapp_url, code=303)
 
 
@@ -5542,7 +5685,7 @@ def cancel_command_center_hotel_discount(hotel_id):
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_pricing"))
     if not any(hotel["id"] == hotel_id for hotel in command_center_hotels()):
         abort(404)
     if SUPABASE_ENABLED:
@@ -5560,7 +5703,7 @@ def cancel_command_center_hotel_discount(hotel_id):
             abort(404)
         get_db().commit()
     flash("Hotel discount cancelled.", "success")
-    return redirect(url_for("command_center"))
+    return redirect(url_for("command_center_pricing"))
 
 
 @app.get("/commandcenter/apartments")
@@ -5748,7 +5891,7 @@ def issue_hotel_id():
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_registrations"))
 
     try:
         if SUPABASE_ENABLED:
@@ -5776,11 +5919,11 @@ def issue_hotel_id():
             get_db().rollback()
         app.logger.exception("Failed to issue a hotel registration ID")
         flash("Could not issue a hotel ID. Please try again.", "error")
-        return redirect(url_for("command_center"))
+        return redirect(url_for("command_center_registrations"))
 
     hotel_code = f"HOTEL-{int(hotel_number):04d}"
     flash(f"Hotel ID {hotel_code} is ready to give to the Manager.", "success")
-    return redirect(url_for("command_center"))
+    return redirect(url_for("command_center_registrations"))
 
 
 @app.get("/room-photos/<path:photo_path>")

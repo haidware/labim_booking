@@ -1,0 +1,56 @@
+<section class="data-panel">
+  <div class="panel-heading">
+    <strong>Hotel and apartment traffic</strong>
+    <small>Views are counted when a guest opens a listing. Unique visitors are anonymous browser counts.</small>
+  </div>
+  {% if traffic_error %}
+  <p class="empty-state">{{ traffic_error }}</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Category</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
+    <tbody>
+      <tr>
+        <th>Hotels</th>
+        {% for period in traffic_periods %}
+        <td>{{ '{:,}'.format(traffic_totals.hotel[period.views]) }} / {{ '{:,}'.format(traffic_totals.hotel[period.visitors]) }}</td>
+        {% endfor %}
+      </tr>
+      <tr>
+        <th>Apartments</th>
+        {% for period in traffic_periods %}
+        <td>{{ '{:,}'.format(traffic_totals.apartment[period.views]) }} / {{ '{:,}'.format(traffic_totals.apartment[period.visitors]) }}</td>
+        {% endfor %}
+      </tr>
+    </tbody>
+  </table></div>
+  {% if hotels %}
+  <h3>Hotel traffic by listing</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Hotel</th><th>City</th><th>State</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
+    <tbody>{% for hotel in hotels %}
+    <tr>
+      <td>{{ hotel.name }}</td><td>{{ hotel.city or '—' }}</td><td>{{ hotel.state or '—' }}</td>
+      {% for period in traffic_periods %}
+      <td>{{ '{:,}'.format(hotel.traffic[period.views]) }} / {{ '{:,}'.format(hotel.traffic[period.visitors]) }}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+  {% if apartments %}
+  <h3>Apartment traffic by listing</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Apartment</th><th>City</th><th>State</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
+    <tbody>{% for apartment in apartments %}
+    <tr>
+      <td>{{ apartment.title }}</td><td>{{ apartment.city or '—' }}</td><td>{{ apartment.state or '—' }}</td>
+      {% for period in traffic_periods %}
+      <td>{{ '{:,}'.format(apartment.traffic[period.views]) }} / {{ '{:,}'.format(apartment.traffic[period.visitors]) }}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+  <p class="empty-state">Unique visitors use a first-party anonymous browser identifier. Signed-in staff views are excluded. Tracking begins after the traffic migration is applied.</p>
+  {% endif %}
+</section>

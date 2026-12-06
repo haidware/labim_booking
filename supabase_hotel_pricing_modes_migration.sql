@@ -14,8 +14,12 @@ create table if not exists public.hotel_flat_rates (
   hotel_id uuid not null references public.hotels(id) on delete cascade,
   room_type text not null,
   nightly_rate bigint not null check (nightly_rate > 0),
+  event_start_date date not null default current_date,
+  event_end_date date not null default current_date,
   updated_at timestamptz not null default now(),
-  primary key (hotel_id, room_type)
+  primary key (hotel_id, room_type),
+  constraint hotel_flat_rates_event_date_check
+    check (event_start_date <= event_end_date)
 );
 
 create table if not exists public.hotel_booking_payments (
@@ -139,7 +143,10 @@ begin
   if v_pricing_mode = 'flat_rate' then
     select f.nightly_rate into v_flat_rate
     from public.hotel_flat_rates f
-    where f.hotel_id = p_hotel_id and f.room_type = v_room_type;
+    where f.hotel_id = p_hotel_id
+      and f.room_type = v_room_type
+      and p_check_in >= f.event_start_date
+      and p_check_out <= f.event_end_date + 1;
   end if;
 
   v_expected_rate := case

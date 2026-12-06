@@ -1,0 +1,91 @@
+<section class="data-panel">
+  <div class="panel-heading">
+    <div>
+      <strong>Paystack hotel payments and remittances</strong>
+      <small>Verified guest payments stay pending until Reception approves the booking. After approval, manually transfer the payment to the manager’s saved bank account and mark it remitted to open the prefilled WhatsApp confirmation.</small>
+    </div>
+  </div>
+  {% if booking_payments %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Paid at</th><th>Hotel</th><th>Booking</th><th>Guest</th><th>Amount</th><th>Paystack reference</th><th>Status</th><th>Remittance</th></tr></thead>
+    <tbody>{% for payment in booking_payments %}
+    <tr>
+      <td>{{ payment.paid_at or payment.created_at }}</td>
+      <td>{{ payment.hotel_name }}</td>
+      <td>{{ payment.reference }}</td>
+      <td>{{ payment.guest_name }}<small>{{ payment.room_type }} · {{ payment.check_in }} to {{ payment.check_out }}</small></td>
+      <td>₦{{ '{:,.0f}'.format(payment.amount_paid) }}</td>
+      <td>{{ payment.reference }}</td>
+      <td>
+        {% if payment.status == 'refund_required' %}
+        Refund required · room hold unavailable
+        {% elif payment.approved %}
+        Reception approved
+        {% else %}
+        Paid · awaiting Reception approval
+        {% endif %}
+      </td>
+      <td>
+        {% if payment.payout_status == 'remitted' %}
+        Remitted {{ payment.remitted_at }}
+        {% elif payment.status == 'refund_required' %}
+        Review refund
+        {% elif payment.approved %}
+        <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('Confirm that you have manually transferred this payment to the hotel account shown in its booking settings?');">
+          <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+          <button class="primary-button" type="submit">Mark remitted and message manager</button>
+        </form>
+        {% else %}
+        Awaiting booking approval
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="empty-state">No verified Paystack hotel payments have been received yet.</p>
+  {% endif %}
+</section>
+
+<section class="data-panel" id="guest-payment-reports">
+  <div class="panel-heading">
+    <div>
+      <strong>Guest payment reports{% if selected_hotel %} — {{ selected_hotel.name }}{% else %} — All hotels{% endif %}</strong>
+      <small>Guest-reported payments are not bank-verified. Reconcile sender details, amount, and date against each hotel statement.</small>
+    </div>
+    <form method="get" action="{{ url_for('command_center_payments') }}">
+      {% if selected_hotel_id %}<input type="hidden" name="hotel_id" value="{{ selected_hotel_id }}">{% endif %}
+      <label>Month <input type="month" name="month" value="{{ reporting_month }}" required></label>
+      <button class="secondary-button" type="submit">View month</button>
+      <a class="primary-button" href="{{ url_for('command_center_payment_reports', month=reporting_month, hotel_id=selected_hotel_id or None) }}">Download CSV</a>
+      {% if selected_hotel_id %}<a class="secondary-button" href="{{ url_for('command_center_payments', month=reporting_month) }}">Show all hotels</a>{% endif %}
+    </form>
+  </div>
+  {% if handoff_events %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Reported at</th><th>Hotel</th><th>Reference</th><th>Guest</th><th>Sender account name</th><th>Sender account number</th><th>Amount reported paid</th><th>Status</th><th>WhatsApp message</th></tr></thead>
+    <tbody>{% for event in handoff_events %}
+    <tr>
+      <td>{{ event.created_at }}</td>
+      <td>
+        {% set event_hotel = hotels|selectattr('id', 'equalto', event.hotel_id)|first %}
+        {% if event_hotel %}
+        <a href="{{ url_for('command_center_payments', month=reporting_month, hotel_id=event_hotel.id) }}">{{ event.hotel_name }}</a>
+        {% else %}
+        {{ event.hotel_name }}
+        {% endif %}
+      </td>
+      <td>{{ event.reservation_id }}</td>
+      <td>{{ event.guest_name }}</td>
+      <td>{{ event.payer_account_name }}</td>
+      <td>{{ event.payer_account_number }}</td>
+      <td>₦{{ '{:,.0f}'.format(event.amount) }}</td>
+      <td>{{ 'Payment reported · reconcile with bank' if event.status == 'payment_reported' else 'Legacy WhatsApp handoff' }}</td>
+      <td><pre class="whatsapp-handoff-message">{{ event.message_text }}</pre></td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="empty-state">No guest payment reports were recorded for {% if selected_hotel %}{{ selected_hotel.name }}{% else %}any hotel{% endif %} in {{ reporting_month }}.</p>
+  {% endif %}
+</section>

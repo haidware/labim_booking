@@ -1,0 +1,15 @@
+<aside class="controller-sidebar">
+  <a class="controller-brand" href="{{ url_for('command_center') }}">
+    <span class="controller-brand-mark">H</span>
+    <span>HAIDWARE<small>CONTROLLER</small></span>
+  </a>
+  <nav aria-label="Controller pages">
+    <a href="{{ url_for('command_center') }}" {% if controller_page == 'overview' %}aria-current="page"{% endif %}>Overview</a>
+    <a href="{{ url_for('command_center_registrations') }}" {% if controller_page == 'registrations' %}aria-current="page"{% endif %}>Hotel registrations</a>
+    <a href="{{ url_for('command_center_traffic') }}" {% if controller_page == 'traffic' %}aria-current="page"{% endif %}>Listing traffic</a>
+    <a href="{{ url_for('command_center_pricing') }}" {% if controller_page == 'pricing' %}aria-current="page"{% endif %}>Hotel pricing</a>
+    <a href="{{ url_for('command_center_payments') }}" {% if controller_page == 'payments' %}aria-current="page"{% endif %}>Hotel payments</a>
+    <a href="{{ url_for('command_center_apartments') }}" {% if controller_page == 'apartments' %}aria-current="page"{% endif %}>Apartment listings</a>
+  </nav>
+  <a class="controller-logout" href="{{ url_for('logout') }}">Log out</a>
+</aside>

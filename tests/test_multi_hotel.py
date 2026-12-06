@@ -1615,7 +1615,7 @@ class MultiHotelFlowTests(unittest.TestCase):
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:
             current_session["user_role"] = "controller"
-        dashboard = controller.get("/commandcenter")
+        dashboard = controller.get("/commandcenter/traffic")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Hotel and apartment traffic", dashboard.data)
         self.assertIn(b"Traffic Test Hotel", dashboard.data)
@@ -1719,7 +1719,7 @@ class MultiHotelFlowTests(unittest.TestCase):
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:
             current_session["user_role"] = "controller"
-        dashboard = controller.get("/commandcenter")
+        dashboard = controller.get("/commandcenter/pricing")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Hotel booking pricing", dashboard.data)
         with controller.session_transaction() as current_session:
@@ -1843,30 +1843,44 @@ class MultiHotelFlowTests(unittest.TestCase):
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:
             current_session["user_role"] = "controller"
-        dashboard = controller.get("/commandcenter")
+        dashboard = controller.get("/commandcenter/pricing")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Standard Suite", dashboard.data)
+        self.assertIn(b'name="event_start_date"', dashboard.data)
+        self.assertIn(b'name="event_end_date"', dashboard.data)
+        self.assertIn(b"Event booking rate", dashboard.data)
         with controller.session_transaction() as current_session:
             csrf_token = current_session["controller_csrf_token"]
 
+        event_start = date.today() + timedelta(days=4)
+        event_end = event_start + timedelta(days=2)
         response = controller.post(
             f"/commandcenter/hotels/{hotel_id}/flat-rates",
             data={
                 "csrf_token": csrf_token,
+                "event_start_date": event_start.isoformat(),
+                "event_end_date": event_end.isoformat(),
                 "selected_room_types": ["Standard Suite"],
-                "nightly_rate_0": "42000",
+                "event_booking_rate_0": "42000",
             },
         )
         self.assertEqual(response.status_code, 302)
-        check_in = date.today() + timedelta(days=4)
-        check_out = check_in + timedelta(days=1)
         with self.app_module.app.app_context():
             hotel_slug = self.app_module.hotel_details(hotel_id)["slug"]
+            saved_rate = self.app_module.get_db().execute(
+                """SELECT nightly_rate, event_start_date, event_end_date
+                FROM hotel_flat_rates
+                WHERE hotel_id = ? AND room_type = 'Standard Suite'""",
+                (hotel_id,),
+            ).fetchone()
+            self.assertEqual(saved_rate["nightly_rate"], 42000)
+            self.assertEqual(saved_rate["event_start_date"], event_start.isoformat())
+            self.assertEqual(saved_rate["event_end_date"], event_end.isoformat())
         rooms = self.app_module.app.test_client().get(
             f"/api/public/hotels/{hotel_slug}/rooms",
             query_string={
-                "check_in": check_in.isoformat(),
-                "check_out": check_out.isoformat(),
+                "check_in": event_start.isoformat(),
+                "check_out": (event_end + timedelta(days=1)).isoformat(),
             },
         )
         self.assertEqual(rooms.status_code, 200)
@@ -1874,9 +1888,34 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(room["original_rate"], 50000)
         self.assertEqual(room["rate"], 42000)
         self.assertEqual(room["discount_percent"], 0)
+        crossing_event_start = self.app_module.app.test_client().get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": (event_start - timedelta(days=1)).isoformat(),
+                "check_out": (event_start + timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(crossing_event_start.status_code, 200)
+        self.assertEqual(
+            crossing_event_start.get_json()["rooms"][0]["rate"],
+            50000,
+        )
+        crossing_event_end = self.app_module.app.test_client().get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": event_end.isoformat(),
+                "check_out": (event_end + timedelta(days=2)).isoformat(),
+            },
+        )
+        self.assertEqual(crossing_event_end.status_code, 200)
+        self.assertEqual(
+            crossing_event_end.get_json()["rooms"][0]["rate"],
+            50000,
+        )
         with self.app_module.app.app_context():
             hotel = self.app_module.get_db().execute(
-                "SELECT pricing_mode FROM hotels WHERE id = ?", (hotel_id,)
+                """SELECT pricing_mode FROM hotels WHERE id = ?""",
+                (hotel_id,),
             ).fetchone()
             self.assertEqual(hotel["pricing_mode"], "flat_rate")
 
@@ -1983,7 +2022,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             current_session["user_role"] = "controller"
             current_session["username"] = "Haidware Controller"
             current_session["controller_csrf_token"] = "remit-token"
-        dashboard = controller.get("/commandcenter")
+        dashboard = controller.get("/commandcenter/payments")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Paystack Approval Hotel", dashboard.data)
         remittance = controller.post(
@@ -2092,6 +2131,16 @@ class MultiHotelFlowTests(unittest.TestCase):
         manager_response = manager.get("/commandcenter")
         self.assertEqual(manager_response.status_code, 302)
         self.assertIn("/login/controller", manager_response.headers["Location"])
+        for controller_path in (
+            "/commandcenter/registrations",
+            "/commandcenter/traffic",
+            "/commandcenter/pricing",
+            "/commandcenter/payments",
+            "/commandcenter/apartments",
+        ):
+            restricted_page = manager.get(controller_path)
+            self.assertEqual(restricted_page.status_code, 302)
+            self.assertIn("/login/controller", restricted_page.headers["Location"])
         manager_issue = manager.post("/commandcenter/hotel-ids")
         self.assertEqual(manager_issue.status_code, 302)
         self.assertIn("/login/controller", manager_issue.headers["Location"])
@@ -2127,20 +2176,28 @@ class MultiHotelFlowTests(unittest.TestCase):
             controller_center = controller.get("/commandcenter")
             self.assertEqual(controller_center.status_code, 200)
             self.assertIn(b"<title>Haidware Command Center</title>", controller_center.data)
-            self.assertIn(b"Registered hotels", controller_center.data)
+            self.assertIn(b"aria-label=\"Controller pages\"", controller_center.data)
+            self.assertIn(b"Hotel registrations", controller_center.data)
+            self.assertNotIn(b"Hotel booking pricing", controller_center.data)
+            self.assertNotIn(b"Paystack hotel payments and remittances", controller_center.data)
+            registrations_page = controller.get("/commandcenter/registrations")
+            self.assertEqual(registrations_page.status_code, 200)
+            self.assertIn(b"Registered hotels", registrations_page.data)
             self.assertIn(
-                f"HOTEL-{hotel_number:04d}".encode(), controller_center.data
+                f"HOTEL-{hotel_number:04d}".encode(), registrations_page.data
             )
-            self.assertIn(b"Handoff Test Hotel", controller_center.data)
-            self.assertIn(b"Paystack hotel payments and remittances", controller_center.data)
-            self.assertIn(b"Other Hotel", controller_center.data)
-            self.assertIn(b"private other message", controller_center.data)
+            self.assertIn(b"Handoff Test Hotel", registrations_page.data)
+            payments_page = controller.get("/commandcenter/payments")
+            self.assertEqual(payments_page.status_code, 200)
+            self.assertIn(b"Paystack hotel payments and remittances", payments_page.data)
+            self.assertIn(b"Other Hotel", payments_page.data)
+            self.assertIn(b"private other message", payments_page.data)
             self.assertIn(
-                f"hotel_id={hotel_id}".encode(), controller_center.data
+                f"hotel_id={hotel_id}".encode(), registrations_page.data
             )
             self.assertIn(
                 b"/commandcenter/payment-reports.csv?month=",
-                controller_center.data,
+                payments_page.data,
             )
             selected_hotel_reports = controller.get(
                 "/commandcenter",

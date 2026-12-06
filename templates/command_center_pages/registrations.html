@@ -1,0 +1,47 @@
+<section class="data-panel">
+  <div class="panel-heading">
+    <strong>Hotel registration IDs</strong>
+    <small>Issue an ID and give it to the hotel Manager to use during signup. Each ID works once.</small>
+  </div>
+  <form method="post" action="{{ url_for('issue_hotel_id') }}">
+    <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+    <button class="primary-button" type="submit">Generate hotel ID</button>
+  </form>
+  {% if issued_hotel_ids %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Hotel ID</th><th>Issued</th><th>Status</th><th>Hotel</th></tr></thead>
+    <tbody>{% for issued_id in issued_hotel_ids %}
+    <tr>
+      <td>{{ issued_id.hotel_code }}</td>
+      <td>{{ issued_id.issued_at }}</td>
+      <td>{{ 'Used' if issued_id.redeemed_at else 'Ready to use' }}</td>
+      <td>{{ issued_id.hotel_name or '—' }}</td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="empty-state">No hotel IDs have been issued yet.</p>
+  {% endif %}
+</section>
+
+<section class="data-panel">
+  <div class="panel-heading">
+    <strong>Registered hotels</strong>
+    <small>Hotels registered using a Controller-issued ID.</small>
+  </div>
+  {% if hotels %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Hotel ID</th><th>Hotel</th><th>City</th><th>State</th></tr></thead>
+    <tbody>{% for hotel in hotels %}
+    <tr>
+      <td>{{ hotel.hotel_code }}</td>
+      <td><a href="{{ url_for('command_center_payments', hotel_id=hotel.id) }}">{{ hotel.name }}</a></td>
+      <td>{{ hotel.city or '—' }}</td>
+      <td>{{ hotel.state or '—' }}</td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="empty-state">No hotels have been registered yet.</p>
+  {% endif %}
+</section>

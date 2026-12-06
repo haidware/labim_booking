@@ -3,288 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Haidware Command Center</title>
+  <title>Haidware {{ document_title }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='reference.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='reference_brand.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='icons.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='workspace_nav.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='controller_center.css') }}">
 </head>
-<body class="reference-app">
+<body class="reference-app controller-app">
   {% include '_icons.html' %}
-  <header class="reference-header">
-    <div>
-      <strong><span class="brand-prefix">HAIDWARE</span> <span class="brand-title">COMMAND CENTER</span></strong>
-      <span>Platform Operations</span>
-      <small>Haidware Controller</small>
+  <div class="controller-shell">
+    {% include '_controller_sidebar.html' %}
+    <div class="controller-content-area">
+      <header class="controller-topbar">
+        <span>HAIDWARE <b>/</b> CONTROLLER</span>
+        <span>{{ session.get('username', 'Controller') }}</span>
+      </header>
+      <main class="controller-page-content">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+          <div class="controller-alert {{ 'is-error' if category == 'error' else 'is-success' }}" role="status">{{ message }}</div>
+          {% endfor %}
+        {% endwith %}
+        <section class="controller-page-heading">
+          <h1>{{ controller_heading }}</h1>
+          <p>{{ controller_description }}</p>
+        </section>
+        {% include controller_page_template %}
+      </main>
     </div>
-    <nav class="header-nav">
-      <a href="{{ url_for('command_center_apartments') }}">Apartment listings</a>
-      <a href="{{ url_for('logout') }}"><svg class="header-icon" aria-hidden="true"><use href="#icon-logout"></use></svg>Log Out</a>
-    </nav>
-  </header>
-  <div class="reference-layout">
-    <main class="reference-main">
-      <h1>Haidware Command Center</h1>
-      <p>Issue registration IDs, review registered hotels, configure room pricing, and manage verified hotel payments.</p>
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}
-        <div class="{{ 'account-error' if category == 'error' else 'account-intro' }}">{{ message }}</div>
-        {% endfor %}
-      {% endwith %}
-      <section class="data-panel">
-        <div class="panel-heading">
-          <strong>Hotel registration IDs</strong>
-          <small>Issue an ID and give it to the hotel Manager to use during signup. Each ID works once.</small>
-        </div>
-        <form method="post" action="{{ url_for('issue_hotel_id') }}">
-          <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-          <button class="primary-button" type="submit">Generate hotel ID</button>
-        </form>
-        {% if issued_hotel_ids %}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Hotel ID</th><th>Issued</th><th>Status</th><th>Hotel</th></tr></thead>
-          <tbody>{% for issued_id in issued_hotel_ids %}
-          <tr>
-            <td>{{ issued_id.hotel_code }}</td>
-            <td>{{ issued_id.issued_at }}</td>
-            <td>{{ 'Used' if issued_id.redeemed_at else 'Ready to use' }}</td>
-            <td>{{ issued_id.hotel_name or '—' }}</td>
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% else %}
-        <p class="empty-state">No hotel IDs have been issued yet.</p>
-        {% endif %}
-      </section>
-      <section class="data-panel">
-        <div class="panel-heading">
-          <strong>Registered hotels</strong>
-          <small>Hotels registered using a Controller-issued ID.</small>
-        </div>
-        {% if hotels %}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Hotel ID</th><th>Hotel</th><th>City</th><th>State</th></tr></thead>
-          <tbody>{% for hotel in hotels %}
-          <tr>
-            <td>{{ hotel.hotel_code }}</td>
-            <td>
-              <a href="{{ url_for('command_center', month=reporting_month, hotel_id=hotel.id) }}#guest-payment-reports" {% if selected_hotel_id == hotel.id %}aria-current="page"{% endif %}>{{ hotel.name }}</a>
-            </td>
-            <td>{{ hotel.city or '—' }}</td>
-            <td>{{ hotel.state or '—' }}</td>
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% else %}
-        <p class="empty-state">No hotels have been registered yet.</p>
-        {% endif %}
-      </section>
-      <section class="data-panel" id="listing-traffic">
-        <div class="panel-heading">
-          <strong>Hotel and apartment traffic</strong>
-          <small>Views are counted when a guest opens a listing. Unique visitors are anonymous browser counts.</small>
-        </div>
-        {% if traffic_error %}
-        <p class="empty-state">{{ traffic_error }}</p>
-        {% else %}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Category</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
-          <tbody>
-            <tr>
-              <th>Hotels</th>
-              {% for period in traffic_periods %}
-              <td>{{ '{:,}'.format(traffic_totals.hotel[period.views]) }} / {{ '{:,}'.format(traffic_totals.hotel[period.visitors]) }}</td>
-              {% endfor %}
-            </tr>
-            <tr>
-              <th>Apartments</th>
-              {% for period in traffic_periods %}
-              <td>{{ '{:,}'.format(traffic_totals.apartment[period.views]) }} / {{ '{:,}'.format(traffic_totals.apartment[period.visitors]) }}</td>
-              {% endfor %}
-            </tr>
-          </tbody>
-        </table></div>
-        {% if hotels %}
-        <h3>Hotel traffic by listing</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Hotel</th><th>City</th><th>State</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
-          <tbody>{% for hotel in hotels %}
-          <tr>
-            <td>{{ hotel.name }}</td><td>{{ hotel.city or '—' }}</td><td>{{ hotel.state or '—' }}</td>
-            {% for period in traffic_periods %}
-            <td>{{ '{:,}'.format(hotel.traffic[period.views]) }} / {{ '{:,}'.format(hotel.traffic[period.visitors]) }}</td>
-            {% endfor %}
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% endif %}
-        {% if apartments %}
-        <h3>Apartment traffic by listing</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Apartment</th><th>City</th><th>State</th>{% for period in traffic_periods %}<th>{{ period.label }} · views / unique</th>{% endfor %}</tr></thead>
-          <tbody>{% for apartment in apartments %}
-          <tr>
-            <td>{{ apartment.title }}</td><td>{{ apartment.city or '—' }}</td><td>{{ apartment.state or '—' }}</td>
-            {% for period in traffic_periods %}
-            <td>{{ '{:,}'.format(apartment.traffic[period.views]) }} / {{ '{:,}'.format(apartment.traffic[period.visitors]) }}</td>
-            {% endfor %}
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% endif %}
-        <p class="empty-state">Unique visitors use a first-party anonymous browser identifier. Signed-in staff views are excluded. Tracking begins after the traffic migration is applied.</p>
-        {% endif %}
-      </section>
-      <section class="data-panel" id="hotel-discounts">
-        <div class="panel-heading">
-          <strong>Hotel booking pricing</strong>
-          <small>Choose discount pricing or fixed nightly prices by room category. Only one pricing mode is active for a hotel at a time.</small>
-        </div>
-        {% if hotels %}
-        {% for hotel in hotels %}
-        <div class="table-wrap">
-          <h3>{{ hotel.name }} · {{ 'Flat rates active' if hotel.pricing_mode == 'flat_rate' else hotel.discount_status }}</h3>
-          <details {% if hotel.pricing_mode != 'flat_rate' %}open{% endif %}>
-            <summary>Discount</summary>
-            <p>Discount applies to booking requests submitted during the inclusive date range; guests may stay later.</p>
-            <form method="post" action="{{ url_for('save_command_center_hotel_discount', hotel_id=hotel.id) }}">
-              <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-              <label>Discount percentage
-                <input type="number" name="discount_percent" min="1" max="99" step="1" value="{{ hotel.discount_percent or '' }}" required>
-              </label>
-              <label>Starts on
-                <input type="date" name="discount_start_date" value="{{ hotel.discount_start_date or today }}" required>
-              </label>
-              <label>Ends on
-                <input type="date" name="discount_end_date" value="{{ hotel.discount_end_date or today }}" required>
-              </label>
-              <button class="primary-button" type="submit">Save and activate discount</button>
-            </form>
-            {% if hotel.discount_percent and not hotel.discount_cancelled_at %}
-            <form method="post" action="{{ url_for('cancel_command_center_hotel_discount', hotel_id=hotel.id) }}">
-              <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-              <button class="secondary-button" type="submit">Cancel discount</button>
-            </form>
-            {% endif %}
-          </details>
-          <details {% if hotel.pricing_mode == 'flat_rate' %}open{% endif %}>
-            <summary>Flat rate</summary>
-            <p>Set the fixed nightly amount for each selected room category. Unselected categories keep their Manager-set rates.</p>
-            {% if hotel.room_categories %}
-            <form method="post" action="{{ url_for('save_command_center_hotel_flat_rates', hotel_id=hotel.id) }}">
-              <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-              {% for category in hotel.room_categories %}
-              <label>
-                <input type="checkbox" name="selected_room_types" value="{{ category }}" {% if category in hotel.flat_rate_by_type %}checked{% endif %}>
-                {{ category }} · nightly rate (₦)
-                <input type="number" name="nightly_rate_{{ loop.index0 }}" min="1" max="1000000000" step="1" value="{{ hotel.flat_rate_by_type.get(category, '') }}">
-              </label>
-              {% endfor %}
-              <button class="primary-button" type="submit">Save and activate flat rates</button>
-            </form>
-            {% else %}
-            <p class="empty-state">This hotel has no room categories yet. Room categories come from the room names set by the hotel Manager.</p>
-            {% endif %}
-          </details>
-        </div>
-        {% endfor %}
-        {% else %}
-        <p class="empty-state">Register a hotel before configuring a discount.</p>
-        {% endif %}
-      </section>
-      <section class="data-panel" id="guest-payment-reports">
-        <div class="panel-heading">
-          <div>
-            <strong>Paystack hotel payments and remittances</strong>
-            <small>Verified guest payments stay pending until Reception approves the booking. After approval, manually transfer the payment to the manager’s saved bank account and mark it remitted to open the prefilled WhatsApp confirmation.</small>
-          </div>
-        </div>
-        {% if booking_payments %}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Paid at</th><th>Hotel</th><th>Booking</th><th>Guest</th><th>Amount</th><th>Paystack reference</th><th>Status</th><th>Remittance</th></tr></thead>
-          <tbody>{% for payment in booking_payments %}
-          <tr>
-            <td>{{ payment.paid_at or payment.created_at }}</td>
-            <td>{{ payment.hotel_name }}</td>
-            <td>{{ payment.reference }}</td>
-            <td>{{ payment.guest_name }}<small>{{ payment.room_type }} · {{ payment.check_in }} to {{ payment.check_out }}</small></td>
-            <td>₦{{ '{:,.0f}'.format(payment.amount_paid) }}</td>
-            <td>{{ payment.reference }}</td>
-            <td>
-              {% if payment.status == 'refund_required' %}
-              Refund required · room hold unavailable
-              {% elif payment.approved %}
-              Reception approved
-              {% else %}
-              Paid · awaiting Reception approval
-              {% endif %}
-            </td>
-            <td>
-              {% if payment.payout_status == 'remitted' %}
-              Remitted {{ payment.remitted_at }}
-              {% elif payment.status == 'refund_required' %}
-              Review refund
-              {% elif payment.approved %}
-              <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('Confirm that you have manually transferred this payment to the hotel account shown in its booking settings?');">
-                <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-                <button class="primary-button" type="submit">Mark remitted and message manager</button>
-              </form>
-              {% else %}
-              Awaiting booking approval
-              {% endif %}
-            </td>
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% else %}
-        <p class="empty-state">No verified Paystack hotel payments have been received yet.</p>
-        {% endif %}
-      </section>
-      <section class="data-panel" id="guest-payment-reports">
-        <div class="panel-heading">
-          <div>
-            <strong>
-              Guest payment reports{% if selected_hotel %} — {{ selected_hotel.name }}{% else %} — All hotels{% endif %}
-            </strong>
-            <small>Guest-reported payments are not bank-verified. Reconcile sender details, amount, and date against each hotel statement.</small>
-          </div>
-          <form method="get" action="{{ url_for('command_center') }}">
-            {% if selected_hotel_id %}<input type="hidden" name="hotel_id" value="{{ selected_hotel_id }}">{% endif %}
-            <label>Month <input type="month" name="month" value="{{ reporting_month }}" required></label>
-            <button class="secondary-button" type="submit">View month</button>
-            <a class="primary-button" href="{{ url_for('command_center_payment_reports', month=reporting_month, hotel_id=selected_hotel_id or None) }}">Download CSV</a>
-            {% if selected_hotel_id %}<a class="secondary-button" href="{{ url_for('command_center', month=reporting_month) }}#guest-payment-reports">Show all hotels</a>{% endif %}
-          </form>
-        </div>
-        {% if handoff_events %}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Reported at</th><th>Hotel</th><th>Reference</th><th>Guest</th><th>Sender account name</th><th>Sender account number</th><th>Amount reported paid</th><th>Status</th><th>WhatsApp message</th></tr></thead>
-          <tbody>{% for event in handoff_events %}
-          <tr>
-            <td>{{ event.created_at }}</td>
-            <td>
-              {% set event_hotel = hotels|selectattr('id', 'equalto', event.hotel_id)|first %}
-              {% if event_hotel %}
-              <a href="{{ url_for('command_center', month=reporting_month, hotel_id=event_hotel.id) }}#guest-payment-reports">{{ event.hotel_name }}</a>
-              {% else %}
-              {{ event.hotel_name }}
-              {% endif %}
-            </td>
-            <td>{{ event.reservation_id }}</td>
-            <td>{{ event.guest_name }}</td>
-            <td>{{ event.payer_account_name }}</td>
-            <td>{{ event.payer_account_number }}</td>
-            <td>₦{{ '{:,.0f}'.format(event.amount) }}</td>
-            <td>{{ 'Payment reported · reconcile with bank' if event.status == 'payment_reported' else 'Legacy WhatsApp handoff' }}</td>
-            <td><pre class="whatsapp-handoff-message">{{ event.message_text }}</pre></td>
-          </tr>
-          {% endfor %}</tbody>
-        </table></div>
-        {% else %}
-        <p class="empty-state">No guest payment reports were recorded for {% if selected_hotel %}{{ selected_hotel.name }}{% else %}any hotel{% endif %} in {{ reporting_month }}.</p>
-        {% endif %}
-      </section>
-    </main>
   </div>
 </body>
 </html>

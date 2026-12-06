@@ -8,76 +8,6 @@
   font-family: "DM Sans", "Segoe UI", Arial, sans-serif;
 }
 
-.apartment-admin-page .reference-header {
-  min-height: 78px;
-  padding: 14px max(24px, calc((100vw - 1120px) / 2));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  background: #123d50;
-  color: #fff;
-}
-
-.apartment-admin-page .reference-header > div {
-  min-height: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  column-gap: 14px;
-  row-gap: 3px;
-}
-
-.apartment-admin-page .reference-header strong {
-  grid-row: 1 / 3;
-  font-family: "Space Grotesk", "Segoe UI", sans-serif;
-  font-size: 15px;
-  letter-spacing: 0.02em;
-}
-
-.apartment-admin-page .reference-header > div > span,
-.apartment-admin-page .reference-header > div > small {
-  margin: 0;
-  color: #d3e2e8;
-  font-size: 12px;
-  line-height: 1.3;
-}
-
-.apartment-admin-page .reference-header .header-nav {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.apartment-admin-page .reference-header .header-nav a {
-  min-height: 38px;
-  padding: 9px 13px;
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: #e8f1f4;
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.apartment-admin-page .reference-header .header-nav a:hover,
-.apartment-admin-page .reference-header .header-nav a:focus-visible {
-  border-color: #527383;
-  background: #204e62;
-  outline: none;
-}
-
-.apartment-admin-page .reference-layout {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
 .apartment-admin-page .apartment-admin-main {
   width: min(1120px, 100%);
   max-width: none;
@@ -690,11 +620,6 @@
 }
 
 @media (max-width: 760px) {
-  .apartment-admin-page .reference-header {
-    padding-right: 20px;
-    padding-left: 20px;
-  }
-
   .apartment-admin-page .apartment-admin-main {
     padding: 30px 20px 48px;
   }
@@ -714,32 +639,6 @@
 }
 
 @media (max-width: 520px) {
-  .apartment-admin-page .reference-header {
-    padding: 13px 16px;
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .apartment-admin-page .reference-header > div {
-    column-gap: 10px;
-  }
-
-  .apartment-admin-page .reference-header strong {
-    font-size: 13px;
-  }
-
-  .apartment-admin-page .reference-header .header-nav {
-    width: 100%;
-    justify-content: flex-start;
-    margin-left: -9px;
-  }
-
-  .apartment-admin-page .reference-header .header-nav a {
-    min-height: 34px;
-    padding: 7px 9px;
-  }
-
   .apartment-admin-page .apartment-admin-main {
     padding: 25px 14px 40px;
   }
