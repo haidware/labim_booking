@@ -77,13 +77,13 @@
         </form>
       </section>
       <section class="data-panel">
-        <div class="panel-heading"><strong>Hotel payout and Reception notifications</strong><small>The Haidware Controller uses these bank details to remit approved Paystack payments. Reception receives new booking requests by email.</small></div>
+        <div class="panel-heading"><strong>Hotel payout and Reception notifications</strong><small>The Haidware Controller uses these bank details to remit approved Paystack payments and this WhatsApp number for remittance confirmations. Reception receives new booking requests by email.</small></div>
         <form class="online-settings-form" method="post">
           <input type="hidden" name="action" value="settings">
           <label>Bank name<input name="bank_name" value="{{ booking_settings.get('bank_name', '') }}" maxlength="100" required></label>
           <label>Account name<input name="account_name" value="{{ booking_settings.get('account_name', '') }}" maxlength="120" required></label>
           <label>Account number<input name="account_number" value="{{ booking_settings.get('account_number', '') }}" inputmode="numeric" maxlength="20" required></label>
-          <label>Reception WhatsApp number (include country code)<input name="reception_whatsapp" type="tel" value="{{ booking_settings.get('reception_whatsapp', '') }}" placeholder="+2348012345678" maxlength="24" required></label>
+          <label>Hotel WhatsApp number for Controller remittance (include country code)<input name="reception_whatsapp" type="tel" value="{{ booking_settings.get('reception_whatsapp', '') }}" placeholder="+2348012345678" maxlength="24" required></label>
           <label>Reception notification email<input name="reception_email" type="email" value="{{ booking_settings.get('reception_email', '') }}" maxlength="254" placeholder="reception@example.com" required></label>
           <button class="primary-button" type="submit">Save payout and contact details</button>
         </form>

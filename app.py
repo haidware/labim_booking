@@ -1350,6 +1350,21 @@ def controller_payment_whatsapp_url(booking, payment):
     return f"https://wa.me/{phone}?{urlencode({'text': message})}"
 
 
+def hotel_remittance_details_complete(settings):
+    account_number = re.sub(
+        r"\s", "", str(settings.get("account_number") or "")
+    )
+    whatsapp = re.sub(
+        r"\D", "", str(settings.get("reception_whatsapp") or "")
+    )
+    return bool(
+        str(settings.get("bank_name") or "").strip()
+        and str(settings.get("account_name") or "").strip()
+        and re.fullmatch(r"\d{6,20}", account_number)
+        and re.fullmatch(r"[1-9]\d{7,14}", whatsapp)
+    )
+
+
 def manager_remittance_whatsapp_url(booking, payment, settings):
     phone = re.sub(r"\D", "", settings.get("reception_whatsapp", ""))
     if not re.fullmatch(r"[1-9]\d{7,14}", phone):
@@ -1370,20 +1385,28 @@ def manager_remittance_whatsapp_url(booking, payment, settings):
     return f"https://wa.me/{phone}?{urlencode({'text': message})}"
 
 
-def command_center_booking_payments():
+def command_center_booking_payments(hotel_id=None):
     if SUPABASE_ENABLED:
-        payments = get_supabase_admin().table(
+        payments_query = get_supabase_admin().table(
             "hotel_booking_payments"
         ).select("*").in_(
             "status", ["success", "refund_required"]
-        ).order("created_at", desc=True).limit(200).execute().data
+        )
+        if hotel_id:
+            payments_query = payments_query.eq("hotel_id", hotel_id)
+        payments = payments_query.order(
+            "created_at", desc=True
+        ).limit(200).execute().data
     else:
+        query = """SELECT * FROM hotel_booking_payments
+            WHERE status IN ('success', 'refund_required')"""
+        params = []
+        if hotel_id:
+            query += " AND hotel_id = ?"
+            params.append(hotel_id)
+        query += " ORDER BY created_at DESC LIMIT 200"
         payments = [
-            dict(row) for row in get_db().execute(
-                """SELECT * FROM hotel_booking_payments
-                WHERE status IN ('success', 'refund_required')
-                ORDER BY created_at DESC LIMIT 200"""
-            ).fetchall()
+            dict(row) for row in get_db().execute(query, params).fetchall()
         ]
     results = []
     for payment in payments:
@@ -1414,10 +1437,15 @@ def command_center_booking_payments():
     return results
 
 
-def record_hotel_booking_remittance(reference):
+def record_hotel_booking_remittance(reference, selected_hotel_id):
     payment = hotel_booking_payment(reference)
     if not payment or payment["status"] != "success":
         raise ValueError("This Paystack payment is not available for remittance.")
+    if (
+        not selected_hotel_id
+        or str(payment.get("hotel_id") or "") != str(selected_hotel_id)
+    ):
+        raise ValueError("Select the hotel that owns this payment before remitting.")
     if payment.get("payout_status") == "remitted":
         raise ValueError("This hotel payment has already been marked as remitted.")
     try:
@@ -1433,6 +1461,11 @@ def record_hotel_booking_remittance(reference):
     settings = online_booking_settings(
         public=True, hotel_id=payment["hotel_id"]
     )
+    if not hotel_remittance_details_complete(settings):
+        raise ValueError(
+            "The hotel's saved bank account or WhatsApp details are incomplete. "
+            "Ask its manager to update Online Booking Setup."
+        )
     whatsapp_url = manager_remittance_whatsapp_url(
         booking, payment, settings
     )
@@ -5616,16 +5649,42 @@ def render_command_center_page(page):
         )
         if selected_hotel_id and selected_hotel is None:
             abort(404)
+        selected_payout_hotel_id = request.args.get(
+            "payout_hotel_id", ""
+        ).strip()
+        selected_payout_hotel = next(
+            (
+                hotel for hotel in hotels
+                if hotel["id"] == selected_payout_hotel_id
+            ),
+            None,
+        )
+        if selected_payout_hotel_id and selected_payout_hotel is None:
+            abort(404)
+        payout_settings = (
+            online_booking_settings(
+                public=True, hotel_id=selected_payout_hotel_id
+            )
+            if selected_payout_hotel_id else {}
+        )
         page_context.update({
             "hotels": hotels,
             "selected_hotel": selected_hotel,
             "selected_hotel_id": selected_hotel_id,
+            "selected_payout_hotel": selected_payout_hotel,
+            "selected_payout_hotel_id": selected_payout_hotel_id,
+            "payout_settings": payout_settings,
+            "payout_details_complete": hotel_remittance_details_complete(
+                payout_settings
+            ),
             "reporting_month": reporting_month,
             "handoff_events": recent_whatsapp_handoffs(
                 hotel_id=selected_hotel_id or None,
                 month=reporting_month,
             ),
-            "booking_payments": command_center_booking_payments(),
+            "booking_payments": command_center_booking_payments(
+                hotel_id=selected_payout_hotel_id or None
+            ),
         })
     return render_template(
         "command_center.html",
@@ -6007,17 +6066,28 @@ def save_command_center_hotel_event(hotel_id):
 
 @app.post("/commandcenter/hotel-payments/<reference>/remit")
 def mark_hotel_booking_remitted_route(reference):
+    selected_hotel_id = form_text(
+        request.form.get("payout_hotel_id")
+    )
     csrf_token = session.get("controller_csrf_token", "")
     if not csrf_token or not hmac.compare_digest(
         csrf_token, request.form.get("csrf_token", "")
     ):
         flash("This form expired. Refresh the page and try again.", "error")
-        return redirect(url_for("command_center_payments"))
+        return redirect(url_for(
+            "command_center_payments",
+            payout_hotel_id=selected_hotel_id or None,
+        ))
     try:
-        whatsapp_url = record_hotel_booking_remittance(reference)
+        whatsapp_url = record_hotel_booking_remittance(
+            reference, selected_hotel_id
+        )
     except ValueError as error:
         flash(str(error), "error")
-        return redirect(url_for("command_center_payments"))
+        return redirect(url_for(
+            "command_center_payments",
+            payout_hotel_id=selected_hotel_id or None,
+        ))
     return redirect(whatsapp_url, code=303)
 
 

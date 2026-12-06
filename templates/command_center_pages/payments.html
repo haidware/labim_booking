@@ -2,9 +2,40 @@
   <div class="panel-heading">
     <div>
       <strong>Paystack hotel payments and remittances</strong>
-      <small>Verified guest payments stay pending until Reception approves the booking. After approval, manually transfer the payment to the manager’s saved bank account and mark it remitted to open the prefilled WhatsApp confirmation.</small>
+      <small>Select a hotel to see the manager’s saved bank account and WhatsApp number. After Reception approves a booking, manually transfer that payment to the selected hotel, then open the prefilled WhatsApp confirmation.</small>
     </div>
   </div>
+  <form method="get" action="{{ url_for('command_center_payments') }}">
+    {% if selected_hotel_id %}<input type="hidden" name="hotel_id" value="{{ selected_hotel_id }}">{% endif %}
+    <input type="hidden" name="month" value="{{ reporting_month }}">
+    <label for="payout-hotel-select">Hotel to remit to</label>
+    <select id="payout-hotel-select" name="payout_hotel_id" required>
+      <option value="">Select a hotel</option>
+      {% for hotel in hotels %}
+      <option value="{{ hotel.id }}" {% if hotel.id == selected_payout_hotel_id %}selected{% endif %}>{{ hotel.name }}</option>
+      {% endfor %}
+    </select>
+    <button class="secondary-button" type="submit">Select hotel</button>
+  </form>
+  {% if selected_payout_hotel %}
+  <div class="panel-heading">
+    <div>
+      <strong>Transfer destination — {{ selected_payout_hotel.name }}</strong>
+      <small>Use the account saved by this hotel’s manager. Only payments for this hotel appear below.</small>
+    </div>
+  </div>
+  <p>
+    Bank: {{ payout_settings.get('bank_name') or 'Not provided' }} ·
+    Account name: {{ payout_settings.get('account_name') or 'Not provided' }} ·
+    Account number: {{ payout_settings.get('account_number') or 'Not provided' }} ·
+    Hotel WhatsApp: {{ payout_settings.get('reception_whatsapp') or 'Not provided' }}
+  </p>
+  {% if not payout_details_complete %}
+  <p class="empty-state">The hotel’s saved bank account or WhatsApp details are incomplete. Ask its manager to update Online Booking Setup before remitting.</p>
+  {% endif %}
+  {% else %}
+  <p class="empty-state">Select a hotel to view its saved transfer details and enable its remittance actions. You can select a hotel here or from a payment row.</p>
+  {% endif %}
   {% if booking_payments %}
   <div class="table-wrap"><table>
     <thead><tr><th>Paid at</th><th>Hotel</th><th>Booking</th><th>Guest</th><th>Amount</th><th>Paystack reference</th><th>Status</th><th>Remittance</th></tr></thead>
@@ -30,11 +61,18 @@
         Remitted {{ payment.remitted_at }}
         {% elif payment.status == 'refund_required' %}
         Review refund
+        {% elif not selected_payout_hotel_id %}
+        <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, hotel_id=selected_hotel_id or None, month=reporting_month) }}">Select hotel</a>
         {% elif payment.approved %}
-        <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('Confirm that you have manually transferred this payment to the hotel account shown in its booking settings?');">
+        {% if not payout_details_complete %}
+        Hotel payout details incomplete
+        {% else %}
+        <form method="post" action="{{ url_for('mark_hotel_booking_remitted_route', reference=payment.reference) }}" onsubmit="return confirm('Confirm this payment has already been manually transferred to the selected hotel account?');">
           <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
-          <button class="primary-button" type="submit">Mark remitted and message manager</button>
+          <input type="hidden" name="payout_hotel_id" value="{{ selected_payout_hotel_id }}">
+          <button class="primary-button" type="submit">I transferred it — message hotel</button>
         </form>
+        {% endif %}
         {% else %}
         Awaiting booking approval
         {% endif %}

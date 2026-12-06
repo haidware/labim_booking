@@ -2100,9 +2100,81 @@ class MultiHotelFlowTests(unittest.TestCase):
         dashboard = controller.get("/commandcenter/payments")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Paystack Approval Hotel", dashboard.data)
+        self.assertIn(b"Select a hotel", dashboard.data)
+        selected_dashboard = controller.get(
+            "/commandcenter/payments",
+            query_string={"payout_hotel_id": hotel_id},
+        )
+        self.assertEqual(selected_dashboard.status_code, 200)
+        self.assertIn(b"Transfer destination", selected_dashboard.data)
+        self.assertIn(b"Paystack Suite Bank", selected_dashboard.data)
+        self.assertIn(b"12345678", selected_dashboard.data)
+        self.assertIn(b"+2348012345678", selected_dashboard.data)
+        remittance_url = f"/commandcenter/hotel-payments/{payment['reference']}/remit"
         remittance = controller.post(
-            f"/commandcenter/hotel-payments/{payment['reference']}/remit",
+            remittance_url,
             data={"csrf_token": "remit-token"},
+        )
+        self.assertEqual(remittance.status_code, 302)
+        with self.app_module.app.app_context():
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status FROM hotel_booking_payments
+                WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()["payout_status"]
+            self.assertEqual(payout_state, "awaiting_remittance")
+
+        wrong_hotel = controller.post(
+            remittance_url,
+            data={
+                "csrf_token": "remit-token",
+                "payout_hotel_id": "another-hotel",
+            },
+        )
+        self.assertEqual(wrong_hotel.status_code, 302)
+        with self.app_module.app.app_context():
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status FROM hotel_booking_payments
+                WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()["payout_status"]
+            self.assertEqual(payout_state, "awaiting_remittance")
+
+        with self.app_module.app.app_context():
+            self.app_module.get_db().execute(
+                """UPDATE online_booking_settings SET account_number = ''
+                WHERE hotel_id = ?""",
+                (hotel_id,),
+            )
+            self.app_module.get_db().commit()
+        incomplete_details = controller.post(
+            remittance_url,
+            data={
+                "csrf_token": "remit-token",
+                "payout_hotel_id": hotel_id,
+            },
+        )
+        self.assertEqual(incomplete_details.status_code, 302)
+        with self.app_module.app.app_context():
+            payout_state = self.app_module.get_db().execute(
+                """SELECT payout_status FROM hotel_booking_payments
+                WHERE reference = ?""",
+                (payment["reference"],),
+            ).fetchone()["payout_status"]
+            self.assertEqual(payout_state, "awaiting_remittance")
+            self.app_module.get_db().execute(
+                """UPDATE online_booking_settings SET account_number = '12345678'
+                WHERE hotel_id = ?""",
+                (hotel_id,),
+            )
+            self.app_module.get_db().commit()
+
+        remittance = controller.post(
+            remittance_url,
+            data={
+                "csrf_token": "remit-token",
+                "payout_hotel_id": hotel_id,
+            },
         )
         self.assertEqual(remittance.status_code, 303)
         self.assertTrue(remittance.headers["Location"].startswith("https://wa.me/"))
