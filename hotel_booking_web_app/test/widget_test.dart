@@ -530,6 +530,45 @@ void main() {
     );
   });
 
+  testWidgets('room event booking keeps the selected room', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _BookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Labim Hotel and Suite'));
+    await tester.tap(find.text('Labim Hotel and Suite'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Event booking'));
+    expect(find.text('Event booking'), findsOneWidget);
+
+    await tester.tap(find.text('Event booking'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Book event'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastLoadedEventId, 'event-1');
+    expect(
+      find.textContaining('Event selected: Test Festival'),
+      findsOneWidget,
+    );
+    expect(find.text('Guest details'), findsOneWidget);
+  });
+
   testWidgets('premium event booking requires a package selection', (
     tester,
   ) async {

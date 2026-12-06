@@ -596,7 +596,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
-  Future<void> _showHotelEvents(Hotel hotel) async {
+  Future<void> _showHotelEvents(Hotel hotel, {String? roomNumber}) async {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => _HotelEventsDialog(
@@ -604,7 +604,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
         onBook: (event) {
           Navigator.of(dialogContext).pop();
-          unawaited(_openEventBooking(hotel, event));
+          unawaited(_openEventBooking(hotel, event, roomNumber: roomNumber));
         },
       ),
     );
@@ -614,6 +614,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     Hotel hotel,
     HotelEvent event, {
     String? packageId,
+    String? roomNumber,
   }) async {
     if (event.premiumPackages.isEmpty) {
       if (packageId != null && packageId.isNotEmpty) {
@@ -622,6 +623,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         );
       }
       await _openHotel(hotel, selectedEvent: event);
+      await _continueEventBookingForRoom(roomNumber);
       return;
     }
 
@@ -654,7 +656,20 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         selectedEvent: event,
         selectedPackage: selectedPackage,
       );
+      await _continueEventBookingForRoom(roomNumber);
     }
+  }
+
+  Future<void> _continueEventBookingForRoom(String? roomNumber) async {
+    if (roomNumber == null || !mounted || _error != null) return;
+    if (!_rooms.any((room) => room.number == roomNumber)) {
+      setState(
+        () => _error =
+            'That room is not available for the selected event dates. Choose another room.',
+      );
+      return;
+    }
+    await _selectRoom(roomNumber);
   }
 
   Future<void> _recordListingView(Hotel hotel) async {
@@ -2096,6 +2111,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                               naira: _naira,
                               selected: _selectedRoom?.number == room.number,
                               isApartmentPreview: _isApartmentPreview,
+                              onEventBooking:
+                                  !_isApartmentPreview && _selectedEvent == null
+                                  ? () => unawaited(
+                                      _showHotelEvents(
+                                        hotel,
+                                        roomNumber: room.number,
+                                      ),
+                                    )
+                                  : null,
                             ),
                           ),
                       ],
@@ -3906,15 +3930,29 @@ class _SelectableRoomCard extends StatelessWidget {
     required this.naira,
     required this.selected,
     required this.isApartmentPreview,
+    this.onEventBooking,
   });
 
   final HotelRoom room;
   final NumberFormat naira;
   final bool selected;
   final bool isApartmentPreview;
+  final VoidCallback? onEventBooking;
 
   @override
   Widget build(BuildContext context) {
+    final eventBooking = onEventBooking == null
+        ? null
+        : TextButton(
+            onPressed: onEventBooking,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF17607A),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(0, 40),
+            ),
+            child: const Text('Event booking', maxLines: 1),
+          );
+
     return Material(
       color: Colors.white,
       shape: RoundedRectangleBorder(
@@ -4008,6 +4046,7 @@ class _SelectableRoomCard extends StatelessWidget {
                   value: room.number,
                   contentPadding: EdgeInsets.zero,
                   dense: true,
+                  secondary: eventBooking,
                   title: Text(
                     isApartmentPreview
                         ? 'Select this apartment'

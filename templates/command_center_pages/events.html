@@ -124,9 +124,10 @@
       {% if event and event.premium_packages %}
       <div class="event-package-links">
         <strong>Links for external event pages</strong>
-        <p>Copy the matching link into that package’s booking button. It opens this event and package in NaijaRooms.</p>
+        <p>Preview the hotel description with the event and package selected, or copy its link into the external event page.</p>
         {% for package in event.premium_packages %}
-        <label>{{ package.name }} booking link
+        <label>{{ package.name }} hotel and event link
+          <a href="{{ package.booking_url }}" target="_blank" rel="noopener noreferrer">Open hotel description with this event and package</a>
           <input type="url" value="{{ package.booking_url }}" readonly>
         </label>
         {% endfor %}

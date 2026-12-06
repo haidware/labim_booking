@@ -374,6 +374,11 @@
   margin: 0;
 }
 
+.controller-page-content .event-package-links a {
+  color: #17607a;
+  font-weight: 600;
+}
+
 .controller-page-content .event-active-toggle {
   display: flex !important;
   align-items: center;

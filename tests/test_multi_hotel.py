@@ -1978,8 +1978,12 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(event_dashboard.status_code, 200)
         self.assertIn(b"Summer Festival", event_dashboard.data)
         self.assertIn(b'value="42000"', event_dashboard.data)
-        self.assertIn(b"Premium Festival booking link", event_dashboard.data)
+        self.assertIn(b"Premium Festival hotel and event link", event_dashboard.data)
         self.assertIn(b"Include guaranteed partner fee", event_dashboard.data)
+        self.assertIn(
+            b"Open hotel description with this event and package",
+            event_dashboard.data,
+        )
         self.assertIn(
             b'data-package-field="partner_fee_enabled" value="1" checked',
             event_dashboard.data,
