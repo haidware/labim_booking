@@ -1,0 +1,68 @@
+{% macro event_form(hotel, event=None) %}
+<details {% if event is none %}open{% endif %}>
+  <summary>{{ 'Add an event' if event is none else event.title }}</summary>
+  <form method="post" action="{{ url_for('save_command_center_hotel_event', hotel_id=hotel.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+    <input type="hidden" name="event_id" value="{{ event.id if event else '' }}">
+    <label>Event title
+      <input type="text" name="title" maxlength="160" value="{{ event.title if event else '' }}" required>
+    </label>
+    <label>Starts on
+      <input type="date" name="start_date" value="{{ event.start_date if event else today }}" required>
+    </label>
+    <label>Ends on
+      <input type="date" name="end_date" value="{{ event.end_date if event else today }}" required>
+    </label>
+    <label class="event-wide-field">Image URL (HTTPS)
+      <input type="url" name="image_url" value="{{ event.image_url if event else '' }}" placeholder="https://…" required>
+    </label>
+    <label class="event-wide-field">Event write-up
+      <textarea name="description" rows="4" maxlength="3000" placeholder="Describe this event for guests">{{ event.description if event else '' }}</textarea>
+    </label>
+    <label class="event-wide-field">Read more URL (optional)
+      <input type="url" name="read_more_url" value="{{ event.read_more_url if event else '' }}" placeholder="https://…">
+    </label>
+    <fieldset class="event-rate-fields">
+      <legend>Event booking rates (optional)</legend>
+      <p>These nightly rates apply only when a guest chooses this event and books through the hotel. Unselected categories use the Manager-set rate.</p>
+      {% if hotel.room_categories %}
+      {% for category in hotel.room_categories %}
+      <label class="event-rate-row">
+        <span><input type="checkbox" name="selected_room_types" value="{{ category }}" {% if event and category in event.room_rates %}checked{% endif %}> {{ category }}</span>
+        <span>₦ per night
+          <input type="number" name="event_booking_rate_{{ loop.index0 }}" min="1" max="1000000000" step="1" value="{{ event.room_rates.get(category, '') if event else '' }}">
+        </span>
+      </label>
+      {% endfor %}
+      {% else %}
+      <p class="empty-state">This hotel has no room categories yet. Room categories come from the room names set by the hotel Manager.</p>
+      {% endif %}
+    </fieldset>
+    <label class="event-active-toggle">
+      <input type="checkbox" name="is_active" value="1" {% if event is none or event.is_active %}checked{% endif %}>
+      Show this event to guests
+    </label>
+    <button class="primary-button" type="submit">Save event</button>
+  </form>
+</details>
+{% endmacro %}
+
+<section class="data-panel">
+  <div class="panel-heading">
+    <strong>Controller-managed hotel events</strong>
+    <small>Each event appears in its hotel’s View Events carousel. Guests can read more or start hotel booking with that event selected. An event’s rates are never applied unless the guest selects that event.</small>
+  </div>
+  {% if hotels %}
+  {% for hotel in hotels %}
+  <div class="table-wrap">
+    <h3>{{ hotel.name }}</h3>
+    {% for event in hotel.events %}
+    {{ event_form(hotel, event) }}
+    {% endfor %}
+    {{ event_form(hotel) }}
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="empty-state">Register a hotel before adding events.</p>
+  {% endif %}
+</section>

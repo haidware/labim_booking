@@ -240,6 +240,66 @@
   color: #245568;
 }
 
+.controller-page-content .event-wide-field {
+  flex: 1 1 100%;
+}
+
+.controller-page-content .event-wide-field input,
+.controller-page-content .event-wide-field textarea {
+  width: min(100%, 760px);
+  border: 1px solid #cbdce1;
+  border-radius: 4px;
+  padding: 8px 10px;
+  color: #294f5e;
+  font: inherit;
+}
+
+.controller-page-content .event-rate-fields {
+  flex: 1 1 100%;
+  min-width: min(100%, 460px);
+  margin: 4px 0;
+  border: 1px solid #d5e2e6;
+  border-radius: 5px;
+  padding: 12px;
+}
+
+.controller-page-content .event-rate-fields legend {
+  padding: 0 5px;
+  color: #245568;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.controller-page-content .event-rate-fields p {
+  margin: 0 0 10px;
+}
+
+.controller-page-content .event-rate-row {
+  display: flex !important;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-top: 1px solid #edf2f4;
+}
+
+.controller-page-content .event-rate-row span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.controller-page-content .event-rate-row input[type="number"] {
+  width: 145px;
+}
+
+.controller-page-content .event-active-toggle {
+  display: flex !important;
+  align-items: center;
+  min-height: 38px;
+}
+
 .controller-page-content .panel-heading form {
   display: flex;
   flex-wrap: wrap;

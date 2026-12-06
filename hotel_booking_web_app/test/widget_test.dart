@@ -152,6 +152,7 @@ class _TenHotelsApi extends _EmptyBookingApi {
 class _BookingFlowApi extends _EmptyBookingApi {
   String? savedPushToken;
   String? savedPushSubscription;
+  String? lastLoadedEventId;
   bool bookingApproved = false;
   bool paymentReceived = false;
   Completer<BookingConfirmation>? bookingCompleter;
@@ -191,6 +192,16 @@ class _BookingFlowApi extends _EmptyBookingApi {
     photoUrls: [],
   );
 
+  static const event = HotelEvent(
+    id: 'event-1',
+    title: 'Test Festival',
+    description: 'Live music and local food.',
+    imageUrl: 'https://example.com/festival.jpg',
+    readMoreUrl: 'https://example.com/festival',
+    startDate: '2099-06-10',
+    endDate: '2099-06-12',
+  );
+
   @override
   Future<List<Hotel>> searchHotels({
     required String checkIn,
@@ -207,7 +218,15 @@ class _BookingFlowApi extends _EmptyBookingApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
-  }) async => [room];
+    String eventId = '',
+  }) async {
+    lastLoadedEventId = eventId.isEmpty ? null : eventId;
+    return [room];
+  }
+
+  @override
+  Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async =>
+      [event];
 
   @override
   Future<BookingConfirmation> createBooking({
@@ -218,6 +237,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
     required String guestName,
     required String email,
     required String phone,
+    String eventId = '',
   }) async {
     final pendingBooking = bookingCompleter;
     if (pendingBooking != null) return pendingBooking.future;
@@ -277,6 +297,7 @@ class _AvailabilityConflictBookingApi extends _BookingFlowApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async {
     roomLoads++;
     return roomLoads == 1 ? [_BookingFlowApi.room] : const [];
@@ -291,6 +312,7 @@ class _AvailabilityConflictBookingApi extends _BookingFlowApi {
     required String guestName,
     required String email,
     required String phone,
+    String eventId = '',
   }) async {
     throw const BookingApiException(
       'This room is no longer available for online booking.',
@@ -306,6 +328,7 @@ class _RoomCategoriesBookingApi extends _ManyRoomsBookingApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async => [
     for (var index = 0; index < 7; index++)
       HotelRoom(
@@ -368,6 +391,7 @@ class _ApartmentFlowApi extends _EmptyBookingApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async => [unit];
 }
 
@@ -400,6 +424,7 @@ class _ManyRoomsBookingApi extends _EmptyBookingApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async => List.generate(
     12,
     (index) => HotelRoom(
@@ -426,6 +451,7 @@ class _DiscountBookingApi extends _BookingFlowApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async => [
     const HotelRoom(
       number: '101',
@@ -441,6 +467,39 @@ class _DiscountBookingApi extends _BookingFlowApi {
 }
 
 void main() {
+  testWidgets('View Events selects an event before loading hotel rooms', (
+    tester,
+  ) async {
+    final api = _BookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('View Events'));
+    await tester.tap(find.text('View Events'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Test Festival'), findsOneWidget);
+    expect(find.text('Read more'), findsOneWidget);
+    expect(find.text('Book event'), findsOneWidget);
+    await tester.tap(find.text('Book event'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastLoadedEventId, 'event-1');
+    expect(
+      find.textContaining('Event selected: Test Festival'),
+      findsOneWidget,
+    );
+  });
+
   test('hotel JSON includes its description and photo gallery', () {
     final hotel = Hotel.fromJson({
       'id': '1',

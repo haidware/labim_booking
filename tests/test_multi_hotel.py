@@ -1825,10 +1825,10 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()["discount_cancelled_at"]
             self.assertIsNotNone(cancelled_at)
 
-    def test_controller_flat_rate_applies_only_to_selected_room_categories(self):
+    def test_hotel_event_rates_apply_only_after_event_selection(self):
         manager = self.app_module.app.test_client()
         hotel_id = self.register_hotel(
-            manager, "Flat Rate Test Hotel", "flat-rate",
+            manager, "Event Rate Test Hotel", "event-rate",
             "1 Main Road", "Lagos", "Lagos",
         )
         self.configure_online_booking(manager, hotel_id, "Standard Suite", 50000)
@@ -1843,11 +1843,11 @@ class MultiHotelFlowTests(unittest.TestCase):
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:
             current_session["user_role"] = "controller"
-        dashboard = controller.get("/commandcenter/pricing")
+        dashboard = controller.get("/commandcenter/events")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Standard Suite", dashboard.data)
-        self.assertIn(b'name="event_start_date"', dashboard.data)
-        self.assertIn(b'name="event_end_date"', dashboard.data)
+        self.assertIn(b'name="start_date"', dashboard.data)
+        self.assertIn(b'name="end_date"', dashboard.data)
         self.assertIn(b"Event booking rate", dashboard.data)
         with controller.session_transaction() as current_session:
             csrf_token = current_session["controller_csrf_token"]
@@ -1855,32 +1855,67 @@ class MultiHotelFlowTests(unittest.TestCase):
         event_start = date.today() + timedelta(days=4)
         event_end = event_start + timedelta(days=2)
         response = controller.post(
-            f"/commandcenter/hotels/{hotel_id}/flat-rates",
+            f"/commandcenter/hotels/{hotel_id}/events",
             data={
                 "csrf_token": csrf_token,
-                "event_start_date": event_start.isoformat(),
-                "event_end_date": event_end.isoformat(),
+                "title": "Summer Festival",
+                "description": "A weekend of live music and local food.",
+                "image_url": "https://example.com/summer-festival.jpg",
+                "read_more_url": "https://example.com/summer-festival",
+                "start_date": event_start.isoformat(),
+                "end_date": event_end.isoformat(),
                 "selected_room_types": ["Standard Suite"],
                 "event_booking_rate_0": "42000",
+                "is_active": "1",
             },
         )
         self.assertEqual(response.status_code, 302)
         with self.app_module.app.app_context():
             hotel_slug = self.app_module.hotel_details(hotel_id)["slug"]
-            saved_rate = self.app_module.get_db().execute(
-                """SELECT nightly_rate, event_start_date, event_end_date
-                FROM hotel_flat_rates
-                WHERE hotel_id = ? AND room_type = 'Standard Suite'""",
+            event = self.app_module.get_db().execute(
+                """SELECT id, title, start_date, end_date, is_active
+                FROM hotel_events WHERE hotel_id = ?""",
                 (hotel_id,),
             ).fetchone()
+            event_id = event["id"]
+            saved_rate = self.app_module.get_db().execute(
+                """SELECT nightly_rate FROM hotel_event_room_rates
+                WHERE event_id = ? AND room_type = 'Standard Suite'""",
+                (event_id,),
+            ).fetchone()
+            self.assertEqual(event["title"], "Summer Festival")
+            self.assertEqual(event["start_date"], event_start.isoformat())
+            self.assertEqual(event["end_date"], event_end.isoformat())
+            self.assertEqual(event["is_active"], 1)
             self.assertEqual(saved_rate["nightly_rate"], 42000)
-            self.assertEqual(saved_rate["event_start_date"], event_start.isoformat())
-            self.assertEqual(saved_rate["event_end_date"], event_end.isoformat())
+        event_dashboard = controller.get("/commandcenter/events")
+        self.assertEqual(event_dashboard.status_code, 200)
+        self.assertIn(b"Summer Festival", event_dashboard.data)
+        self.assertIn(b'value="42000"', event_dashboard.data)
+        events_response = self.app_module.app.test_client().get(
+            f"/api/public/hotels/{hotel_slug}/events"
+        )
+        self.assertEqual(events_response.status_code, 200)
+        event_payload = events_response.get_json()["events"][0]
+        self.assertEqual(event_payload["id"], event_id)
+        self.assertEqual(event_payload["read_more_url"], "https://example.com/summer-festival")
+
+        guest = self.app_module.app.test_client()
+        ordinary_rooms = guest.get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": event_start.isoformat(),
+                "check_out": (event_end + timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(ordinary_rooms.status_code, 200)
+        self.assertEqual(ordinary_rooms.get_json()["rooms"][0]["rate"], 50000)
         rooms = self.app_module.app.test_client().get(
             f"/api/public/hotels/{hotel_slug}/rooms",
             query_string={
                 "check_in": event_start.isoformat(),
                 "check_out": (event_end + timedelta(days=1)).isoformat(),
+                "event_id": event_id,
             },
         )
         self.assertEqual(rooms.status_code, 200)
@@ -1888,36 +1923,76 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(room["original_rate"], 50000)
         self.assertEqual(room["rate"], 42000)
         self.assertEqual(room["discount_percent"], 0)
-        crossing_event_start = self.app_module.app.test_client().get(
+        crossing_event_start = guest.get(
             f"/api/public/hotels/{hotel_slug}/rooms",
             query_string={
                 "check_in": (event_start - timedelta(days=1)).isoformat(),
                 "check_out": (event_start + timedelta(days=1)).isoformat(),
+                "event_id": event_id,
             },
         )
-        self.assertEqual(crossing_event_start.status_code, 200)
-        self.assertEqual(
-            crossing_event_start.get_json()["rooms"][0]["rate"],
-            50000,
-        )
-        crossing_event_end = self.app_module.app.test_client().get(
+        self.assertEqual(crossing_event_start.status_code, 400)
+        crossing_event_end = guest.get(
             f"/api/public/hotels/{hotel_slug}/rooms",
             query_string={
                 "check_in": event_end.isoformat(),
                 "check_out": (event_end + timedelta(days=2)).isoformat(),
+                "event_id": event_id,
             },
         )
-        self.assertEqual(crossing_event_end.status_code, 200)
-        self.assertEqual(
-            crossing_event_end.get_json()["rooms"][0]["rate"],
-            50000,
+        self.assertEqual(crossing_event_end.status_code, 400)
+        invalid_event_id = guest.get(
+            f"/api/public/hotels/{hotel_slug}/rooms",
+            query_string={
+                "check_in": event_start.isoformat(),
+                "check_out": (event_start + timedelta(days=1)).isoformat(),
+                "event_id": "not-an-event-id",
+            },
+        )
+        self.assertEqual(invalid_event_id.status_code, 400)
+        other_manager = self.app_module.app.test_client()
+        other_hotel_id = self.register_hotel(
+            other_manager, "Other Event Hotel", "other-event-rate",
+            "2 Main Road", "Lagos", "Lagos",
         )
         with self.app_module.app.app_context():
-            hotel = self.app_module.get_db().execute(
-                """SELECT pricing_mode FROM hotels WHERE id = ?""",
-                (hotel_id,),
+            other_hotel_slug = self.app_module.hotel_details(
+                other_hotel_id
+            )["slug"]
+        event_from_another_hotel = guest.get(
+            f"/api/public/hotels/{other_hotel_slug}/rooms",
+            query_string={
+                "check_in": event_start.isoformat(),
+                "check_out": (event_start + timedelta(days=1)).isoformat(),
+                "event_id": event_id,
+            },
+        )
+        self.assertEqual(event_from_another_hotel.status_code, 400)
+
+        with patch.object(self.app_module, "send_reception_booking_email"):
+            booking_response = guest.post(
+                "/api/public/bookings",
+                json={
+                    "hotel_id": hotel_id,
+                    "hotel_slug": hotel_slug,
+                    "room_number": "101",
+                    "check_in": event_start.isoformat(),
+                    "check_out": (event_end + timedelta(days=1)).isoformat(),
+                    "guest_name": "Event Guest",
+                    "email": "event-guest@example.com",
+                    "phone": "08000000000",
+                    "event_id": event_id,
+                },
+            )
+        self.assertEqual(booking_response.status_code, 201)
+        self.assertEqual(booking_response.get_json()["booking"]["amount"], 126000)
+        with self.app_module.app.app_context():
+            reservation = self.app_module.get_db().execute(
+                """SELECT amount, event_id FROM reservations
+                WHERE guest_name = 'Event Guest'""",
             ).fetchone()
-            self.assertEqual(hotel["pricing_mode"], "flat_rate")
+            self.assertEqual(reservation["amount"], 126000)
+            self.assertEqual(reservation["event_id"], event_id)
 
     def test_paystack_payment_requires_reception_approval_before_remittance(self):
         manager = self.app_module.app.test_client()
@@ -2135,6 +2210,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             "/commandcenter/registrations",
             "/commandcenter/traffic",
             "/commandcenter/pricing",
+            "/commandcenter/events",
             "/commandcenter/payments",
             "/commandcenter/apartments",
         ):

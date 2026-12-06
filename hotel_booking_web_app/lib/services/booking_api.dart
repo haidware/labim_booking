@@ -129,6 +129,38 @@ class HotelRoom {
   final int discountPercent;
 }
 
+class HotelEvent {
+  const HotelEvent({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.imageUrl,
+    required this.readMoreUrl,
+    required this.startDate,
+    required this.endDate,
+  });
+
+  factory HotelEvent.fromJson(Map<String, dynamic> json) {
+    return HotelEvent(
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'Hotel event',
+      description: json['description']?.toString() ?? '',
+      imageUrl: json['image_url']?.toString() ?? '',
+      readMoreUrl: json['read_more_url']?.toString() ?? '',
+      startDate: json['start_date']?.toString() ?? '',
+      endDate: json['end_date']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String title;
+  final String description;
+  final String imageUrl;
+  final String readMoreUrl;
+  final String startDate;
+  final String endDate;
+}
+
 class BookingConfirmation {
   const BookingConfirmation({
     required this.reference,
@@ -267,6 +299,7 @@ class BookingApi {
     required String checkIn,
     required String checkOut,
     String priceRange = '',
+    String eventId = '',
   }) async {
     final result = await _get(
       '/api/public/hotels/${Uri.encodeComponent(hotelSlug)}/rooms',
@@ -274,11 +307,22 @@ class BookingApi {
         'check_in': checkIn,
         'check_out': checkOut,
         if (priceRange.isNotEmpty) 'price_range': priceRange,
+        if (eventId.isNotEmpty) 'event_id': eventId,
       },
     );
     return (result['rooms'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(HotelRoom.fromJson)
+        .toList();
+  }
+
+  Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async {
+    final result = await _get(
+      '/api/public/hotels/${Uri.encodeComponent(hotelSlug)}/events',
+    );
+    return (result['events'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(HotelEvent.fromJson)
         .toList();
   }
 
@@ -290,6 +334,7 @@ class BookingApi {
     required String guestName,
     required String email,
     required String phone,
+    String eventId = '',
   }) async {
     final response = await _client.post(
       _uri('/api/public/bookings'),
@@ -304,6 +349,7 @@ class BookingApi {
         'email': email,
         'phone': phone,
         'website': '',
+        if (eventId.isNotEmpty) 'event_id': eventId,
       }),
     );
     final result = _decode(response);

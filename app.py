@@ -18,7 +18,7 @@ import time
 from urllib.parse import quote, urlencode, urlparse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
 from flask import (
@@ -396,7 +396,86 @@ def hotel_flat_rates(hotel_id):
     return [dict(row) for row in rows]
 
 
-def hotel_pricing_rules(hotel_id, check_in=None, check_out=None):
+def hotel_events(hotel_id, *, active_only=False, upcoming_only=False):
+    if SUPABASE_ENABLED:
+        query = get_supabase_admin().table("hotel_events").select(
+            "id, hotel_id, title, description, image_url, read_more_url, "
+            "start_date, end_date, is_active, created_at, updated_at"
+        ).eq("hotel_id", hotel_id)
+        if active_only:
+            query = query.eq("is_active", True)
+        if upcoming_only:
+            query = query.gte("end_date", date.today().isoformat())
+        return query.order("start_date").order("title").execute().data
+    clauses = ["hotel_id = ?"]
+    values = [hotel_id]
+    if active_only:
+        clauses.append("is_active = 1")
+    if upcoming_only:
+        clauses.append("end_date >= ?")
+        values.append(date.today().isoformat())
+    rows = get_db().execute(
+        """SELECT id, hotel_id, title, description, image_url, read_more_url,
+        start_date, end_date, is_active, created_at, updated_at
+        FROM hotel_events WHERE """ + " AND ".join(clauses) +
+        " ORDER BY start_date, title",
+        values,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def parse_hotel_event_id(value):
+    event_id = form_text(value)
+    if not event_id:
+        return None
+    try:
+        return str(UUID(event_id))
+    except (AttributeError, TypeError, ValueError) as error:
+        raise ValueError("Choose a valid event for this hotel.") from error
+
+
+def hotel_event(hotel_id, event_id, *, active_only=True):
+    if not event_id:
+        return None
+    if SUPABASE_ENABLED:
+        query = get_supabase_admin().table("hotel_events").select(
+            "id, hotel_id, title, start_date, end_date, is_active"
+        ).eq("id", event_id).eq("hotel_id", hotel_id)
+        if active_only:
+            query = query.eq("is_active", True)
+        rows = query.limit(1).execute().data
+        return rows[0] if rows else None
+    query = """SELECT id, hotel_id, title, start_date, end_date, is_active
+        FROM hotel_events WHERE id = ? AND hotel_id = ?"""
+    values = [event_id, hotel_id]
+    if active_only:
+        query += " AND is_active = 1"
+    row = get_db().execute(query, values).fetchone()
+    return dict(row) if row else None
+
+
+def hotel_event_room_rates(event_id):
+    if SUPABASE_ENABLED:
+        rows = get_supabase_admin().table(
+            "hotel_event_room_rates"
+        ).select("room_type, nightly_rate").eq(
+            "event_id", event_id
+        ).execute().data
+        return {
+            row["room_type"]: int(row["nightly_rate"])
+            for row in rows
+        }
+    rows = get_db().execute(
+        """SELECT room_type, nightly_rate FROM hotel_event_room_rates
+        WHERE event_id = ?""",
+        (event_id,),
+    ).fetchall()
+    return {row["room_type"]: int(row["nightly_rate"]) for row in rows}
+
+
+def hotel_pricing_rules(
+    hotel_id, check_in=None, check_out=None, event_id=None
+):
     if SUPABASE_ENABLED:
         rows = get_supabase_admin().table("hotels").select(
             "pricing_mode, discount_percent, discount_start_date, "
@@ -413,22 +492,24 @@ def hotel_pricing_rules(hotel_id, check_in=None, check_out=None):
     if not hotel:
         return {"mode": "discount", "discount_percent": 0, "flat_rates": {}}
     flat_rates = {}
-    if (
-        hotel.get("pricing_mode") == "flat_rate"
-        and check_in is not None
-        and check_out is not None
-    ):
-        final_stay_night = check_out - timedelta(days=1)
-        for rate in hotel_flat_rates(hotel_id):
-            event_start = date.fromisoformat(str(rate["event_start_date"]))
-            event_end = date.fromisoformat(str(rate["event_end_date"]))
-            if check_in >= event_start and final_stay_night <= event_end:
-                flat_rates[rate["room_type"]] = int(rate["nightly_rate"])
+    if event_id:
+        selected_event = hotel_event(hotel_id, event_id)
+        if not selected_event:
+            raise ValueError("Choose an active event for this hotel.")
+        if check_in is None or check_out is None:
+            raise ValueError("Choose valid stay dates for this event.")
+        event_start = date.fromisoformat(str(selected_event["start_date"]))
+        event_end = date.fromisoformat(str(selected_event["end_date"]))
+        if check_in < event_start or check_out > event_end + timedelta(days=1):
+            raise ValueError("The stay must fall within the selected event dates.")
+        flat_rates = hotel_event_room_rates(event_id)
     return {
-        "mode": hotel.get("pricing_mode") or "discount",
+        "mode": "flat_rate" if event_id else (
+            hotel.get("pricing_mode") or "discount"
+        ),
         "discount_percent": active_hotel_discount_percent(
             hotel_id, hotel=hotel
-        ),
+        ) if not event_id else 0,
         "flat_rates": flat_rates,
     }
 
@@ -1779,6 +1860,28 @@ def init_db():
             PRIMARY KEY (hotel_id, room_type),
             CHECK (event_start_date <= event_end_date)
         );
+        CREATE TABLE IF NOT EXISTS hotel_events (
+            id TEXT PRIMARY KEY,
+            hotel_id TEXT NOT NULL REFERENCES hotels(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL,
+            read_more_url TEXT NOT NULL DEFAULT '',
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (start_date <= end_date)
+        );
+        CREATE INDEX IF NOT EXISTS hotel_events_hotel_dates_idx
+            ON hotel_events (hotel_id, is_active, start_date, end_date);
+        CREATE TABLE IF NOT EXISTS hotel_event_room_rates (
+            event_id TEXT NOT NULL REFERENCES hotel_events(id) ON DELETE CASCADE,
+            room_type TEXT NOT NULL,
+            nightly_rate INTEGER NOT NULL CHECK (nightly_rate > 0),
+            PRIMARY KEY (event_id, room_type)
+        );
         CREATE TABLE IF NOT EXISTS hotel_registration_codes (
             hotel_number INTEGER PRIMARY KEY,
             issued_at TEXT NOT NULL,
@@ -2181,6 +2284,8 @@ def init_db():
         )
     if "hold_expires_at" not in reservation_columns:
         db.execute("ALTER TABLE reservations ADD COLUMN hold_expires_at TEXT")
+    if "event_id" not in reservation_columns:
+        db.execute("ALTER TABLE reservations ADD COLUMN event_id TEXT")
     db.execute(
         """CREATE INDEX IF NOT EXISTS reservations_room_stay_idx
         ON reservations (room_number, status, check_in, check_out)"""
@@ -2551,7 +2656,7 @@ def shortlet_video_url(video_path):
     return url_for("shortlet_video", video_path=video_path)
 
 
-def available_online_rooms(check_in, check_out, hotel_id=None):
+def available_online_rooms(check_in, check_out, hotel_id=None, event_id=None):
     hotel_id = hotel_id or current_hotel_id()
     expire_online_booking_holds()
     listings = online_room_listings(hotel_id=hotel_id)
@@ -2592,7 +2697,9 @@ def available_online_rooms(check_in, check_out, hotel_id=None):
                 break
         if not collision:
             available.append(room)
-    pricing = hotel_pricing_rules(hotel_id, check_in, check_out)
+    pricing = hotel_pricing_rules(
+        hotel_id, check_in, check_out, event_id=event_id
+    )
     for room in available:
         original_rate = int(room["rate"])
         room["original_rate"] = original_rate
@@ -3172,6 +3279,7 @@ def create_online_booking(form):
     email = form_text(form.get("email")).lower()
     room_number = form_text(form.get("room_number"))
     hotel_id = form_text(form.get("hotel_id"))
+    event_id = parse_hotel_event_id(form.get("event_id"))
     price_range = form_text(form.get("price_range"))
     if price_range and price_range_bounds(price_range) is None:
         raise ValueError("Choose a valid room price range.")
@@ -3205,7 +3313,9 @@ def create_online_booking(form):
             "Online booking setup is incomplete. Please contact the hotel."
         )
     available = filter_rooms_by_price_range(
-        available_online_rooms(check_in, check_out, hotel_id=hotel_id),
+        available_online_rooms(
+            check_in, check_out, hotel_id=hotel_id, event_id=event_id
+        ),
         price_range,
     )
     room = next((item for item in available if item["number"] == room_number), None)
@@ -3230,6 +3340,7 @@ def create_online_booking(form):
                 "p_check_in": check_in.isoformat(),
                 "p_check_out": check_out.isoformat(),
                 "p_nightly_rate": room["rate"],
+                "p_event_id": event_id,
             }).execute().data
         except APIError as error:
             if error.code == "P0001" and error.message:
@@ -3244,6 +3355,11 @@ def create_online_booking(form):
                 if "no longer listed or available" in error.message:
                     raise BookingAvailabilityConflict(
                         "This room is no longer available for online booking."
+                    ) from error
+                if "event is not available" in error.message:
+                    raise BookingAvailabilityConflict(
+                        "The selected event changed or is no longer available. "
+                        "Refresh event details and try again."
                     ) from error
                 if "price changed" in error.message:
                     raise BookingAvailabilityConflict(
@@ -3266,7 +3382,9 @@ def create_online_booking(form):
             raise BookingAvailabilityConflict(
                 "This room is no longer available for online booking."
             )
-        pricing = hotel_pricing_rules(hotel_id, check_in, check_out)
+        pricing = hotel_pricing_rules(
+            hotel_id, check_in, check_out, event_id=event_id
+        )
         room["original_rate"] = int(room_status["rate"])
         flat_rate = pricing["flat_rates"].get(room["type"])
         room["discount_percent"] = pricing["discount_percent"]
@@ -3302,13 +3420,13 @@ def create_online_booking(form):
             """INSERT INTO reservations
             (hotel_id, guest_name, email, phone, room_number, check_in, check_out, amount,
              amount_paid, payment_method, payment_status, status, created_at,
-             booking_source, hold_expires_at)
+             booking_source, hold_expires_at, event_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'Paystack', 'pending',
-                    'pending_payment', ?, 'online', ?)""",
+                    'pending_payment', ?, 'online', ?, ?)""",
             (
                 hotel_id, guest_name, email, phone, room_number, check_in.isoformat(),
                 check_out.isoformat(), (check_out - check_in).days * room["rate"],
-                now_iso(), hold_expires_at,
+                now_iso(), hold_expires_at, event_id,
             ),
         )
         reservation_id = cursor.lastrowid
@@ -4282,10 +4400,11 @@ def require_workspace_login():
     if endpoint in {
         "command_center", "command_center_registrations",
         "command_center_traffic", "command_center_pricing",
+        "command_center_events",
         "command_center_payments", "command_center_payment_reports", "issue_hotel_id",
         "command_center_apartments", "save_command_center_apartment",
         "create_shortlet_video_upload", "save_command_center_hotel_discount",
-        "save_command_center_hotel_flat_rates",
+        "save_command_center_hotel_flat_rates", "save_command_center_hotel_event",
         "cancel_command_center_hotel_discount",
         "mark_hotel_booking_remitted_route",
     }:
@@ -4603,6 +4722,30 @@ def public_apartment_api_details(apartment_slug):
     })
 
 
+@app.get("/api/public/hotels/<hotel_slug>/events")
+def public_booking_api_hotel_events(hotel_slug):
+    hotel = next(
+        (item for item in public_hotels() if item["slug"] == hotel_slug),
+        None,
+    )
+    if not hotel:
+        return jsonify({"error": "This hotel is not currently listed."}), 404
+    events = hotel_events(
+        hotel["id"], active_only=True, upcoming_only=True
+    )
+    return jsonify({
+        "events": [{
+            "id": str(event["id"]),
+            "title": event["title"],
+            "description": event["description"],
+            "image_url": event["image_url"],
+            "read_more_url": event["read_more_url"],
+            "start_date": event["start_date"],
+            "end_date": event["end_date"],
+        } for event in events],
+    })
+
+
 @app.get("/api/public/hotels/<hotel_slug>/rooms")
 def public_booking_api_rooms(hotel_slug):
     hotels = public_hotels()
@@ -4621,16 +4764,21 @@ def public_booking_api_rooms(hotel_slug):
     price_range = request.args.get("price_range", "").strip()
     if price_range and price_range_bounds(price_range) is None:
         return jsonify({"error": "Choose a valid room price range."}), 400
-    rooms = filter_rooms_by_price_range(
-        available_online_rooms(
-            check_in, check_out, hotel_id=hotel["id"]
-        ),
-        price_range,
-    )
+    try:
+        event_id = parse_hotel_event_id(request.args.get("event_id"))
+        rooms = filter_rooms_by_price_range(
+            available_online_rooms(
+                check_in, check_out, hotel_id=hotel["id"], event_id=event_id
+            ),
+            price_range,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
     return jsonify({
         "hotel": hotel,
         "check_in": check_in.isoformat(),
         "check_out": check_out.isoformat(),
+        "event_id": event_id,
         "rooms": [{
             "number": str(room["number"]),
             "type": room["type"],
@@ -5328,6 +5476,16 @@ def command_center_hotels_for_display():
     return hotels
 
 
+def command_center_events_for_display():
+    hotels = command_center_hotels_for_display()
+    for hotel in hotels:
+        hotel["events"] = []
+        for event in hotel_events(hotel["id"]):
+            event["room_rates"] = hotel_event_room_rates(event["id"])
+            hotel["events"].append(event)
+    return hotels
+
+
 def render_command_center_page(page):
     page_details = {
         "overview": (
@@ -5348,7 +5506,12 @@ def render_command_center_page(page):
         "pricing": (
             "Hotel pricing",
             "Hotel booking pricing",
-            "Manage hotel discounts and event booking rates by room category.",
+            "Manage hotel discounts. Event dates and rates are configured per event.",
+        ),
+        "events": (
+            "Hotel events",
+            "Hotel events",
+            "Publish hotel events and configure event-specific room rates.",
         ),
         "payments": (
             "Hotel payments",
@@ -5362,6 +5525,9 @@ def render_command_center_page(page):
     page_context = {}
     if page in {"registrations", "pricing"}:
         page_context["hotels"] = command_center_hotels_for_display()
+    elif page == "events":
+        page_context["hotels"] = command_center_events_for_display()
+        page_context["today"] = date.today().isoformat()
     if page == "registrations":
         page_context["issued_hotel_ids"] = command_center_hotel_ids()
     elif page == "traffic":
@@ -5495,6 +5661,11 @@ def command_center_traffic():
 @app.get("/commandcenter/pricing")
 def command_center_pricing():
     return render_command_center_page("pricing")
+
+
+@app.get("/commandcenter/events")
+def command_center_events():
+    return render_command_center_page("events")
 
 
 @app.get("/commandcenter/payments")
@@ -5660,6 +5831,178 @@ def save_command_center_hotel_flat_rates(hotel_id):
         db.commit()
     flash("Hotel flat rates saved.", "success")
     return redirect(url_for("command_center_pricing"))
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/events")
+def save_command_center_hotel_event(hotel_id):
+    csrf_token = session.get("controller_csrf_token", "")
+    if not csrf_token or not hmac.compare_digest(
+        csrf_token, request.form.get("csrf_token", "")
+    ):
+        flash("This form expired. Refresh the page and try again.", "error")
+        return redirect(url_for("command_center_events"))
+    if not any(hotel["id"] == hotel_id for hotel in command_center_hotels()):
+        abort(404)
+
+    try:
+        event_id = parse_hotel_event_id(request.form.get("event_id"))
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("command_center_events"))
+    try:
+        start_text = form_text(request.form.get("start_date"))
+        end_text = form_text(request.form.get("end_date"))
+        start_date = date.fromisoformat(start_text)
+        end_date = date.fromisoformat(end_text)
+    except ValueError:
+        flash("Enter valid event start and end dates.", "error")
+        return redirect(url_for("command_center_events"))
+
+    existing = None
+    if event_id:
+        existing = hotel_event(hotel_id, event_id, active_only=False)
+        if not existing:
+            abort(404)
+    title = form_text(request.form.get("title"))
+    description = form_text(request.form.get("description"))
+    image_url = form_text(request.form.get("image_url"))
+    read_more_url = form_text(request.form.get("read_more_url"))
+    if not title or len(title) > 160:
+        flash("Enter an event title of no more than 160 characters.", "error")
+        return redirect(url_for("command_center_events"))
+    if len(description) > 3000:
+        flash("Event write-up must be 3,000 characters or fewer.", "error")
+        return redirect(url_for("command_center_events"))
+    for label, value, required in (
+        ("Event image", image_url, True),
+        ("Read more link", read_more_url, False),
+    ):
+        if required and not value:
+            flash(f"{label} is required.", "error")
+            return redirect(url_for("command_center_events"))
+        if value:
+            parsed_url = urlparse(value)
+            if (
+                parsed_url.scheme != "https"
+                or not parsed_url.netloc
+                or parsed_url.username
+                or parsed_url.password
+            ):
+                flash(f"{label} must be a complete HTTPS URL.", "error")
+                return redirect(url_for("command_center_events"))
+    if (
+        start_date.isoformat() != start_text
+        or end_date.isoformat() != end_text
+        or start_date > end_date
+    ):
+        flash("The event end date must be on or after its start date.", "error")
+        return redirect(url_for("command_center_events"))
+
+    categories = hotel_room_categories(hotel_id)
+    selected_categories = request.form.getlist("selected_room_types")
+    if (
+        len(set(selected_categories)) != len(selected_categories)
+        or any(category not in categories for category in selected_categories)
+    ):
+        flash("Select valid room categories for event rates.", "error")
+        return redirect(url_for("command_center_events"))
+    event_rates = []
+    try:
+        for index, category in enumerate(categories):
+            if category not in selected_categories:
+                continue
+            nightly_rate = int(
+                form_text(request.form.get(f"event_booking_rate_{index}"))
+            )
+            if not 1 <= nightly_rate <= 1_000_000_000:
+                raise ValueError
+            event_rates.append({
+                "event_id": event_id or "",
+                "room_type": category,
+                "nightly_rate": nightly_rate,
+            })
+    except (TypeError, ValueError):
+        flash("Enter a valid event booking rate for each selected category.", "error")
+        return redirect(url_for("command_center_events"))
+
+    event_id = event_id or str(uuid4())
+    timestamp = now_iso()
+    event_values = {
+        "id": event_id,
+        "hotel_id": hotel_id,
+        "title": title,
+        "description": description,
+        "image_url": image_url,
+        "read_more_url": read_more_url,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "is_active": request.form.get("is_active") == "1",
+        "created_at": existing["created_at"] if existing else timestamp,
+        "updated_at": timestamp,
+    }
+    if SUPABASE_ENABLED:
+        client = get_supabase_admin()
+        client.table("hotel_events").upsert(
+            event_values, on_conflict="id"
+        ).execute()
+        client.table("hotel_event_room_rates").delete().eq(
+            "event_id", event_id
+        ).execute()
+        for rate in event_rates:
+            rate["event_id"] = event_id
+        if event_rates:
+            client.table("hotel_event_room_rates").insert(
+                event_rates
+            ).execute()
+        if event_rates:
+            client.table("hotels").update({
+                "pricing_mode": "flat_rate",
+            }).eq("id", hotel_id).execute()
+    else:
+        db = get_db()
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """INSERT INTO hotel_events
+            (id, hotel_id, title, description, image_url, read_more_url,
+             start_date, end_date, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                description = excluded.description,
+                image_url = excluded.image_url,
+                read_more_url = excluded.read_more_url,
+                start_date = excluded.start_date,
+                end_date = excluded.end_date,
+                is_active = excluded.is_active,
+                updated_at = excluded.updated_at""",
+            (
+                event_id, hotel_id, title, description, image_url,
+                read_more_url, start_date.isoformat(), end_date.isoformat(),
+                int(event_values["is_active"]),
+                existing["created_at"] if existing else timestamp,
+                timestamp,
+            ),
+        )
+        db.execute(
+            "DELETE FROM hotel_event_room_rates WHERE event_id = ?",
+            (event_id,),
+        )
+        db.executemany(
+            """INSERT INTO hotel_event_room_rates
+            (event_id, room_type, nightly_rate) VALUES (?, ?, ?)""",
+            [
+                (event_id, rate["room_type"], rate["nightly_rate"])
+                for rate in event_rates
+            ],
+        )
+        if event_rates:
+            db.execute(
+                "UPDATE hotels SET pricing_mode = 'flat_rate' WHERE id = ?",
+                (hotel_id,),
+            )
+        db.commit()
+    flash("Hotel event saved.", "success")
+    return redirect(url_for("command_center_events"))
 
 
 @app.post("/commandcenter/hotel-payments/<reference>/remit")
