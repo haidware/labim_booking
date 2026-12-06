@@ -453,3 +453,129 @@
     width: 100%;
   }
 }
+
+.controller-page-content .booking-history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 9px;
+  margin: 18px 0;
+}
+
+.controller-page-content .booking-history-controls label {
+  display: grid;
+  gap: 5px;
+  color: #526e78;
+  font-size: 12px;
+}
+
+.controller-page-content .booking-history-controls input[type="month"] {
+  min-height: 38px;
+  border: 1px solid #cbdce1;
+  border-radius: 4px;
+  padding: 7px;
+}
+
+.booking-history-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 10px;
+}
+
+.booking-history-summary > div {
+  min-width: 170px;
+  display: grid;
+  gap: 5px;
+  padding: 12px 15px;
+  border: 1px solid #dbe3e8;
+  border-radius: 5px;
+  background: #f8fafb;
+}
+
+.booking-history-summary small {
+  color: #71838c;
+  font-size: 11px;
+}
+
+.booking-history-summary strong {
+  color: #193f50;
+  font-size: 20px;
+}
+
+.booking-history-share-unavailable {
+  color: #71838c;
+  font-size: 12px;
+}
+
+.booking-history-note {
+  color: #71838c;
+  font-size: 12px;
+}
+
+.booking-history-calendar-scroll {
+  overflow-x: auto;
+  margin-top: 15px;
+}
+
+.booking-history-calendar {
+  min-width: 740px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid #dbe3e8;
+  background: #dbe3e8;
+}
+
+.booking-history-weekday {
+  padding: 9px;
+  background: #eaf2f5;
+  color: #245568;
+  font-size: 11px;
+  text-align: center;
+}
+
+.booking-history-day {
+  min-height: 112px;
+  padding: 7px;
+  background: #fff;
+}
+
+.booking-history-day.is-outside-month {
+  background: #f6f8f9;
+}
+
+.booking-history-day-number {
+  display: block;
+  margin-bottom: 5px;
+  color: #526e78;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.booking-history-day.is-outside-month .booking-history-day-number {
+  color: #a7b3b8;
+}
+
+.booking-history-entry {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  padding: 6px;
+  border-left: 3px solid #28728b;
+  background: #eef5f7;
+  color: #526e78;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.booking-history-entry strong {
+  color: #193f50;
+  font-size: 11px;
+}
+
+.booking-history-entry small {
+  color: #71838c;
+  font-size: 9px;
+}

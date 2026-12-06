@@ -2234,6 +2234,40 @@ class MultiHotelFlowTests(unittest.TestCase):
             self.assertEqual(payout_state["payout_status"], "remitted")
             self.assertEqual(payout_state["remitted_by"], "Haidware Controller")
             self.assertIsNotNone(payout_state["remitted_at"])
+        booking_month = booking["check_in"][:7]
+        history_page = controller.get(
+            "/commandcenter/payments",
+            query_string={
+                "payout_hotel_id": hotel_id,
+                "month": booking_month,
+            },
+        )
+        self.assertEqual(history_page.status_code, 200)
+        self.assertIn(b"Hotel booking history", history_page.data)
+        self.assertIn(b"Paystack Guest", history_page.data)
+        self.assertIn(b"128,000", history_page.data)
+        self.assertIn(b"Share booking summary", history_page.data)
+        with self.app_module.app.app_context():
+            history = self.app_module.command_center_hotel_booking_history(
+                hotel_id, booking_month
+            )
+            self.assertEqual(history["booking_count"], 1)
+            self.assertEqual(history["total_remitted"], 128000)
+            hotel = next(
+                hotel for hotel in self.app_module.command_center_hotels()
+                if hotel["id"] == hotel_id
+            )
+            settings = self.app_module.online_booking_settings(
+                public=True, hotel_id=hotel_id
+            )
+            share_url = (
+                self.app_module.controller_booking_history_whatsapp_url(
+                    hotel, booking_month, history, settings
+                )
+            )
+        share_message = parse_qs(urlparse(share_url).query)["text"][0]
+        self.assertIn("Bookings (excluding cancelled): 1", share_message)
+        self.assertIn("Total remitted: NGN 128,000", share_message)
 
     def test_whatsapp_handoff_command_center_is_controller_only(self):
         manager = self.app_module.app.test_client()
@@ -2380,35 +2414,34 @@ class MultiHotelFlowTests(unittest.TestCase):
             payments_page = controller.get("/commandcenter/payments")
             self.assertEqual(payments_page.status_code, 200)
             self.assertIn(b"Paystack hotel payments and remittances", payments_page.data)
-            self.assertIn(b"Other Hotel", payments_page.data)
-            self.assertIn(b"private other message", payments_page.data)
+            self.assertNotIn(b"Guest payment reports", payments_page.data)
+            self.assertNotIn(b"private other message", payments_page.data)
             self.assertIn(
                 f"hotel_id={hotel_id}".encode(), registrations_page.data
             )
-            self.assertIn(
-                b"/commandcenter/payment-reports.csv?month=",
-                payments_page.data,
-            )
-            selected_hotel_reports = controller.get(
-                "/commandcenter",
+            self.assertNotIn(b"payment-reports.csv", payments_page.data)
+            selected_hotel_history = controller.get(
+                "/commandcenter/payments",
                 query_string={
                     "month": date.today().strftime("%Y-%m"),
-                    "hotel_id": hotel_id,
+                    "payout_hotel_id": hotel_id,
                 },
             )
-            self.assertEqual(selected_hotel_reports.status_code, 200)
-            self.assertIn(b"Guest payment reports", selected_hotel_reports.data)
-            self.assertIn(b"No guest payment reports", selected_hotel_reports.data)
-            self.assertNotIn(b"private other message", selected_hotel_reports.data)
-            self.assertIn(b"Show all hotels", selected_hotel_reports.data)
-            unknown_hotel_reports = controller.get(
-                "/commandcenter",
+            self.assertEqual(selected_hotel_history.status_code, 200)
+            self.assertIn(b"Hotel booking history", selected_hotel_history.data)
+            self.assertIn(b"Handoff Guest", selected_hotel_history.data)
+            self.assertIn(b"Bookings (excluding cancelled)", selected_hotel_history.data)
+            self.assertIn(b"Total remitted", selected_hotel_history.data)
+            self.assertIn(b"Share booking summary", selected_hotel_history.data)
+            self.assertNotIn(b"private other message", selected_hotel_history.data)
+            unknown_hotel_history = controller.get(
+                "/commandcenter/payments",
                 query_string={
                     "month": date.today().strftime("%Y-%m"),
-                    "hotel_id": "unknown-hotel",
+                    "payout_hotel_id": "unknown-hotel",
                 },
             )
-            self.assertEqual(unknown_hotel_reports.status_code, 404)
+            self.assertEqual(unknown_hotel_history.status_code, 404)
             monthly_export = controller.get(
                 "/commandcenter/payment-reports.csv",
                 query_string={"month": date.today().strftime("%Y-%m")},
@@ -2466,6 +2499,54 @@ class MultiHotelFlowTests(unittest.TestCase):
         get_admin.assert_called_once_with()
         get_request_client.assert_not_called()
         query.eq.assert_called_once_with("hotel_id", "hotel-123")
+
+    def test_controller_booking_history_uses_supabase_admin_and_remittances(self):
+        reservations_query = Mock()
+        remittances_query = Mock()
+        for query in (reservations_query, remittances_query):
+            for method in ("select", "eq", "gte", "lt", "order", "in_"):
+                getattr(query, method).return_value = query
+        reservations_query.execute.return_value.data = [{
+            "id": "booking-123",
+            "hotel_id": "hotel-123",
+            "guest_name": "Supabase Guest",
+            "room_number": "101",
+            "check_in": "2026-12-12",
+            "check_out": "2026-12-13",
+            "amount": 128000,
+            "amount_paid": 128000,
+            "payment_method": "Paystack",
+            "payment_status": "paid",
+            "status": "booked",
+            "created_at": "2026-12-01T10:00:00Z",
+        }]
+        remittances_query.execute.return_value.data = [{
+            "reservation_id": "booking-123",
+            "amount": 12800000,
+        }]
+        client = Mock()
+        client.table.side_effect = lambda table_name: {
+            "reservations": reservations_query,
+            "hotel_booking_payments": remittances_query,
+        }[table_name]
+        with (
+            patch.object(self.app_module, "SUPABASE_ENABLED", True),
+            patch.object(
+                self.app_module, "get_supabase_admin", return_value=client
+            ) as get_admin,
+        ):
+            history = self.app_module.command_center_hotel_booking_history(
+                "hotel-123", "2026-12"
+            )
+
+        self.assertEqual(history["booking_count"], 1)
+        self.assertEqual(history["total_remitted"], 128000)
+        self.assertEqual(history["bookings"][0]["remitted_amount"], 128000)
+        self.assertEqual(client.table.call_count, 2)
+        get_admin.assert_called_with()
+        remittances_query.in_.assert_called_once_with(
+            "reservation_id", ["booking-123"]
+        )
 
     def test_reference_booking_flow_is_at_book_and_flutter_pwa_at_book_app(self):
         with tempfile.TemporaryDirectory() as build_directory:

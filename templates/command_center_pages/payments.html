@@ -6,9 +6,8 @@
     </div>
   </div>
   <form method="get" action="{{ url_for('command_center_payments') }}">
-    {% if selected_hotel_id %}<input type="hidden" name="hotel_id" value="{{ selected_hotel_id }}">{% endif %}
     <input type="hidden" name="month" value="{{ reporting_month }}">
-    <label for="payout-hotel-select">Hotel to remit to</label>
+    <label for="payout-hotel-select">Hotel</label>
     <select id="payout-hotel-select" name="payout_hotel_id" required>
       <option value="">Select a hotel</option>
       {% for hotel in hotels %}
@@ -21,7 +20,7 @@
   <div class="panel-heading">
     <div>
       <strong>Transfer destination — {{ selected_payout_hotel.name }}</strong>
-      <small>Use the account saved by this hotel’s manager. Only payments for this hotel appear below.</small>
+      <small>Use the account saved by this hotel’s manager. Payment rows and booking history below are for this hotel.</small>
     </div>
   </div>
   <p>
@@ -34,7 +33,7 @@
   <p class="empty-state">The hotel’s saved bank account or WhatsApp details are incomplete. Ask its manager to update Online Booking Setup before remitting.</p>
   {% endif %}
   {% else %}
-  <p class="empty-state">Select a hotel to view its saved transfer details and enable its remittance actions. You can select a hotel here or from a payment row.</p>
+  <p class="empty-state">Select a hotel to review its saved transfer details, payment actions, and booking history.</p>
   {% endif %}
   {% if booking_payments %}
   <div class="table-wrap"><table>
@@ -60,7 +59,7 @@
         {% if payment.status == 'refund_required' %}
         Review refund
         {% elif not selected_payout_hotel_id %}
-        <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, hotel_id=selected_hotel_id or None, month=reporting_month) }}">Select hotel</a>
+        <a class="secondary-button" href="{{ url_for('command_center_payments', payout_hotel_id=payment.hotel_id, month=reporting_month) }}">Select hotel</a>
         {% else %}
         {% if payment.manager_payment_confirmation_url %}
         <a class="secondary-button" href="{{ payment.manager_payment_confirmation_url }}" target="_blank" rel="noopener noreferrer">Send payment confirmation</a>
@@ -93,45 +92,53 @@
   {% endif %}
 </section>
 
-<section class="data-panel" id="guest-payment-reports">
+<section class="data-panel" id="hotel-booking-history">
   <div class="panel-heading">
     <div>
-      <strong>Guest payment reports{% if selected_hotel %} — {{ selected_hotel.name }}{% else %} — All hotels{% endif %}</strong>
-      <small>Guest-reported payments are not bank-verified. Reconcile sender details, amount, and date against each hotel statement.</small>
+      <strong>Hotel booking history{% if selected_payout_hotel %} — {{ selected_payout_hotel.name }}{% endif %}</strong>
+      <small>Bookings are grouped by check-in date. The remitted total includes successful Paystack payments marked as transferred to this hotel.</small>
     </div>
-    <form method="get" action="{{ url_for('command_center_payments') }}">
-      {% if selected_hotel_id %}<input type="hidden" name="hotel_id" value="{{ selected_hotel_id }}">{% endif %}
-      <label>Month <input type="month" name="month" value="{{ reporting_month }}" required></label>
-      <button class="secondary-button" type="submit">View month</button>
-      <a class="primary-button" href="{{ url_for('command_center_payment_reports', month=reporting_month, hotel_id=selected_hotel_id or None) }}">Download CSV</a>
-      {% if selected_hotel_id %}<a class="secondary-button" href="{{ url_for('command_center_payments', month=reporting_month) }}">Show all hotels</a>{% endif %}
-    </form>
   </div>
-  {% if handoff_events %}
-  <div class="table-wrap"><table>
-    <thead><tr><th>Reported at</th><th>Hotel</th><th>Reference</th><th>Guest</th><th>Sender account name</th><th>Sender account number</th><th>Amount reported paid</th><th>Status</th><th>WhatsApp message</th></tr></thead>
-    <tbody>{% for event in handoff_events %}
-    <tr>
-      <td>{{ event.created_at }}</td>
-      <td>
-        {% set event_hotel = hotels|selectattr('id', 'equalto', event.hotel_id)|first %}
-        {% if event_hotel %}
-        <a href="{{ url_for('command_center_payments', month=reporting_month, hotel_id=event_hotel.id) }}">{{ event.hotel_name }}</a>
-        {% else %}
-        {{ event.hotel_name }}
-        {% endif %}
-      </td>
-      <td>{{ event.reservation_id }}</td>
-      <td>{{ event.guest_name }}</td>
-      <td>{{ event.payer_account_name }}</td>
-      <td>{{ event.payer_account_number }}</td>
-      <td>₦{{ '{:,.0f}'.format(event.amount) }}</td>
-      <td>{{ 'Payment reported · reconcile with bank' if event.status == 'payment_reported' else 'Legacy WhatsApp handoff' }}</td>
-      <td><pre class="whatsapp-handoff-message">{{ event.message_text }}</pre></td>
-    </tr>
-    {% endfor %}</tbody>
-  </table></div>
+  {% if selected_payout_hotel %}
+  <form class="booking-history-controls" method="get" action="{{ url_for('command_center_payments') }}">
+    <input type="hidden" name="payout_hotel_id" value="{{ selected_payout_hotel_id }}">
+    <label>Month <input type="month" name="month" value="{{ reporting_month }}" required></label>
+    <button class="secondary-button" type="submit">View month</button>
+  </form>
+  <div class="booking-history-summary">
+    <div><small>Bookings (excluding cancelled)</small><strong>{{ booking_history.booking_count }}</strong></div>
+    <div><small>Total remitted</small><strong>₦{{ '{:,.0f}'.format(booking_history.total_remitted) }}</strong></div>
+    {% if booking_history_whatsapp_url %}
+    <a class="primary-button" href="{{ booking_history_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Share booking summary</a>
+    {% else %}
+    <span class="booking-history-share-unavailable">Hotel WhatsApp unavailable</span>
+    {% endif %}
+  </div>
+  <p class="booking-history-note">{{ reporting_month_label }} · Booking count excludes cancelled reservations; the calendar retains them as history.</p>
+  <div class="booking-history-calendar-scroll">
+    <div class="booking-history-calendar">
+      {% for weekday in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}
+      <strong class="booking-history-weekday">{{ weekday }}</strong>
+      {% endfor %}
+      {% for week in booking_history_calendar %}
+      {% for day in week %}
+      <div class="booking-history-day{% if not day.in_month %} is-outside-month{% endif %}">
+        <span class="booking-history-day-number">{{ day.day }}</span>
+        {% for booking in day.bookings %}
+        <div class="booking-history-entry">
+          <strong>{{ booking.guest_name }}</strong>
+          <span>Room {{ booking.room_number }}</span>
+          <small>{{ booking.check_in }} to {{ booking.check_out }}</small>
+          <small>{{ booking.status|replace('_', ' ')|title }}</small>
+          {% if booking.remitted_amount %}<small>Remitted ₦{{ '{:,.0f}'.format(booking.remitted_amount) }}</small>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+      {% endfor %}
+    </div>
+  </div>
   {% else %}
-  <p class="empty-state">No guest payment reports were recorded for {% if selected_hotel %}{{ selected_hotel.name }}{% else %}any hotel{% endif %} in {{ reporting_month }}.</p>
+  <p class="empty-state">Select a hotel above to view its monthly booking calendar, booking count, and total remitted.</p>
   {% endif %}
 </section>

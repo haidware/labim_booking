@@ -1468,6 +1468,137 @@ def command_center_booking_payments(hotel_id=None):
     return results
 
 
+def command_center_hotel_booking_history(hotel_id, month):
+    start, end = reporting_month_bounds(month)
+    start_date, end_date = start[:10], end[:10]
+    booking_columns = (
+        "id,hotel_id,guest_name,room_number,check_in,check_out,amount,"
+        "amount_paid,payment_method,payment_status,status,created_at"
+    )
+    if SUPABASE_ENABLED:
+        bookings = get_supabase_admin().table("reservations").select(
+            booking_columns
+        ).eq(
+            "hotel_id", hotel_id
+        ).gte(
+            "check_in", start_date
+        ).lt(
+            "check_in", end_date
+        ).order(
+            "check_in"
+        ).execute().data
+    else:
+        bookings = [
+            dict(row) for row in get_db().execute(
+                """SELECT id, hotel_id, guest_name, room_number, check_in,
+                check_out, amount, amount_paid, payment_method,
+                payment_status, status, created_at
+                FROM reservations
+                WHERE hotel_id = ?
+                  AND substr(check_in, 1, 10) >= ?
+                  AND substr(check_in, 1, 10) < ?
+                ORDER BY check_in""",
+                (hotel_id, start_date, end_date),
+            ).fetchall()
+        ]
+
+    reservation_ids = [str(booking["id"]) for booking in bookings]
+    remitted_by_reservation = {}
+    if reservation_ids:
+        if SUPABASE_ENABLED:
+            remitted_payments = get_supabase_admin().table(
+                "hotel_booking_payments"
+            ).select(
+                "reservation_id,amount"
+            ).eq(
+                "hotel_id", hotel_id
+            ).eq(
+                "status", "success"
+            ).eq(
+                "payout_status", "remitted"
+            ).in_(
+                "reservation_id", reservation_ids
+            ).execute().data
+        else:
+            placeholders = ",".join("?" for _ in reservation_ids)
+            remitted_payments = [
+                dict(row) for row in get_db().execute(
+                    f"""SELECT reservation_id, amount
+                    FROM hotel_booking_payments
+                    WHERE hotel_id = ?
+                      AND status = 'success'
+                      AND payout_status = 'remitted'
+                      AND reservation_id IN ({placeholders})""",
+                    (hotel_id, *reservation_ids),
+                ).fetchall()
+            ]
+        for payment in remitted_payments:
+            reservation_id = str(payment["reservation_id"])
+            remitted_by_reservation[reservation_id] = (
+                remitted_by_reservation.get(reservation_id, 0)
+                + int(payment.get("amount") or 0)
+            )
+
+    for booking in bookings:
+        booking_remitted = remitted_by_reservation.get(
+            str(booking["id"]), 0
+        )
+        booking["remitted_amount"] = booking_remitted // 100
+
+    total_remitted_kobo = sum(remitted_by_reservation.values())
+    return {
+        "bookings": bookings,
+        "booking_count": sum(
+            1 for booking in bookings
+            if str(booking.get("status") or "").lower() != "cancelled"
+        ),
+        "total_remitted": total_remitted_kobo // 100,
+    }
+
+
+def controller_booking_history_calendar(bookings, month):
+    start, end = reporting_month_bounds(month)
+    first_day = date.fromisoformat(start[:10])
+    last_day = date.fromisoformat(end[:10]) - timedelta(days=1)
+    grid_start = first_day - timedelta(days=first_day.weekday())
+    grid_end = last_day + timedelta(days=6 - last_day.weekday())
+    bookings_by_date = {}
+    for booking in bookings:
+        check_in = date.fromisoformat(str(booking["check_in"])[:10])
+        bookings_by_date.setdefault(check_in, []).append(booking)
+
+    days = []
+    current_day = grid_start
+    while current_day <= grid_end:
+        days.append({
+            "day": current_day.day,
+            "in_month": current_day.month == first_day.month,
+            "bookings": bookings_by_date.get(current_day, []),
+        })
+        current_day += timedelta(days=1)
+    return [
+        days[index:index + 7]
+        for index in range(0, len(days), 7)
+    ]
+
+
+def controller_booking_history_whatsapp_url(
+    hotel, month, history, settings
+):
+    phone = re.sub(r"\D", "", settings.get("reception_whatsapp", ""))
+    if not re.fullmatch(r"[1-9]\d{7,14}", phone):
+        return ""
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    message = (
+        "NaijaRooms hotel booking summary.\n"
+        f"Hotel: {hotel['name']}\n"
+        f"Period: {month_label} (bookings grouped by check-in date)\n"
+        f"Bookings (excluding cancelled): {history['booking_count']}\n"
+        f"Total remitted: NGN {history['total_remitted']:,.0f}"
+    )
+    return f"https://wa.me/{phone}?{urlencode({'text': message})}"
+
+
 def record_hotel_booking_remittance(reference, selected_hotel_id):
     payment = hotel_booking_payment(reference)
     if not payment or payment["status"] != "success":
@@ -5579,8 +5710,8 @@ def render_command_center_page(page):
         ),
         "payments": (
             "Hotel payments",
-            "Hotel payments and reports",
-            "Review verified Paystack payments, remittances, and guest payment reports.",
+            "Hotel payments and booking history",
+            "Review verified Paystack payments, monthly hotel booking history, and remittances.",
         ),
     }
     if page not in page_details:
@@ -5673,13 +5804,6 @@ def render_command_center_page(page):
         except ValueError as error:
             return str(error), 400
         hotels = command_center_hotels_for_display()
-        selected_hotel_id = request.args.get("hotel_id", "").strip()
-        selected_hotel = next(
-            (hotel for hotel in hotels if hotel["id"] == selected_hotel_id),
-            None,
-        )
-        if selected_hotel_id and selected_hotel is None:
-            abort(404)
         selected_payout_hotel_id = request.args.get(
             "payout_hotel_id", ""
         ).strip()
@@ -5698,10 +5822,15 @@ def render_command_center_page(page):
             )
             if selected_payout_hotel_id else {}
         )
+        booking_history = (
+            command_center_hotel_booking_history(
+                selected_payout_hotel_id, reporting_month
+            )
+            if selected_payout_hotel_id
+            else {"bookings": [], "booking_count": 0, "total_remitted": 0}
+        )
         page_context.update({
             "hotels": hotels,
-            "selected_hotel": selected_hotel,
-            "selected_hotel_id": selected_hotel_id,
             "selected_payout_hotel": selected_payout_hotel,
             "selected_payout_hotel_id": selected_payout_hotel_id,
             "payout_settings": payout_settings,
@@ -5709,9 +5838,21 @@ def render_command_center_page(page):
                 payout_settings
             ),
             "reporting_month": reporting_month,
-            "handoff_events": recent_whatsapp_handoffs(
-                hotel_id=selected_hotel_id or None,
-                month=reporting_month,
+            "reporting_month_label": datetime.strptime(
+                reporting_month, "%Y-%m"
+            ).strftime("%B %Y"),
+            "booking_history": booking_history,
+            "booking_history_calendar": controller_booking_history_calendar(
+                booking_history["bookings"], reporting_month
+            ) if selected_payout_hotel_id else [],
+            "booking_history_whatsapp_url": (
+                controller_booking_history_whatsapp_url(
+                    selected_payout_hotel,
+                    reporting_month,
+                    booking_history,
+                    payout_settings,
+                )
+                if selected_payout_hotel else ""
             ),
             "booking_payments": command_center_booking_payments(
                 hotel_id=selected_payout_hotel_id or None
