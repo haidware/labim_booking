@@ -154,6 +154,8 @@ class _BookingFlowApi extends _EmptyBookingApi {
   String? savedPushToken;
   String? savedPushSubscription;
   String? lastLoadedEventId;
+  String? lastLoadedCheckIn;
+  String? lastLoadedCheckOut;
   bool bookingApproved = false;
   bool paymentReceived = false;
   Completer<BookingConfirmation>? bookingCompleter;
@@ -221,7 +223,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
     imageUrl: 'https://example.com/festival.jpg',
     readMoreUrl: 'https://example.com/festival',
     startDate: '2099-06-10',
-    endDate: '2099-06-12',
+    endDate: '2099-06-10',
     premiumPackages: [premiumPackage],
   );
 
@@ -244,6 +246,8 @@ class _BookingFlowApi extends _EmptyBookingApi {
     String eventId = '',
   }) async {
     lastLoadedEventId = eventId.isEmpty ? null : eventId;
+    lastLoadedCheckIn = checkIn;
+    lastLoadedCheckOut = checkOut;
     return [room];
   }
 
@@ -507,10 +511,15 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _BookingFlowApi();
+    final eventPageUris = <Uri>[];
     await tester.pumpWidget(
       HotelBookingApp(
         bookingPage: HotelBookingPage(
           api: api,
+          eventPageLauncher: (uri) async {
+            eventPageUris.add(uri);
+            return true;
+          },
           installPromptDismissed: () => true,
           installPromptPlatform: () => 'android',
           isRunningAsInstalledApp: () => true,
@@ -526,10 +535,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Test Festival'), findsOneWidget);
     expect(find.byKey(const ValueKey('event-image-event-1')), findsOneWidget);
-    expect(find.text('Book a room for this event'), findsOneWidget);
+    expect(find.text('Read more about this event'), findsOneWidget);
     expect(find.text('Choose package'), findsNothing);
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.byKey(const ValueKey('event-image-event-1')));
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('expanded-event-dialog-event-1')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close expanded event image'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Read more about this event'));
+    await tester.pumpAndSettle();
+    expect(eventPageUris, [Uri.parse('https://example.com/festival')]);
 
     await tester.ensureVisible(find.text('Labim Hotel and Suite'));
     await tester.tap(find.text('Labim Hotel and Suite'));
@@ -543,7 +561,7 @@ void main() {
     expect(find.textContaining('Event selected:'), findsNothing);
   });
 
-  testWidgets('event modal package link opens package room booking', (
+  testWidgets('event package action opens its configured read-more page', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -552,10 +570,15 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _PremiumBookingFlowApi();
+    final eventPageUris = <Uri>[];
     await tester.pumpWidget(
       HotelBookingApp(
         bookingPage: HotelBookingPage(
           api: api,
+          eventPageLauncher: (uri) async {
+            eventPageUris.add(uri);
+            return true;
+          },
           installPromptDismissed: () => true,
           installPromptPlatform: () => 'android',
           isRunningAsInstalledApp: () => true,
@@ -569,19 +592,17 @@ void main() {
     await tester.tap(find.text('View Events'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('event-image-event-1')), findsOneWidget);
-    expect(find.text('Book a room with this package'), findsOneWidget);
+    expect(find.text('Open event page to book this package'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Book a room with this package'));
-    await tester.tap(find.text('Book a room with this package'));
+    await tester.ensureVisible(
+      find.text('Open event page to book this package'),
+    );
+    await tester.tap(find.text('Open event page to book this package'));
     await tester.pumpAndSettle();
 
-    expect(api.lastLoadedEventId, 'event-1');
-    expect(find.text('Premium package: Festival Premium'), findsOneWidget);
-    await tester.ensureVisible(find.text('Select this room'));
-    await tester.tap(find.text('Select this room'));
-    await tester.pumpAndSettle();
-    expect(find.text('Guest details'), findsOneWidget);
-    expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
+    expect(eventPageUris, [Uri.parse('https://example.com/festival')]);
+    expect(api.lastLoadedEventId, isNull);
+    expect(find.text('View Events'), findsOneWidget);
   });
 
   testWidgets('Controller package link carries the package into room selection', (
@@ -612,6 +633,8 @@ void main() {
     expect(find.text('View Events'), findsNothing);
     expect(find.text('Event booking'), findsNothing);
     expect(api.lastLoadedEventId, 'event-1');
+    expect(api.lastLoadedCheckIn, '2099-06-10');
+    expect(api.lastLoadedCheckOut, '2099-06-11');
     expect(find.text('Premium package: Festival Premium'), findsOneWidget);
     expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
     await tester.ensureVisible(find.text('Select this room'));

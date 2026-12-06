@@ -244,6 +244,7 @@ class HotelBookingPage extends StatefulWidget {
     this.notificationPermissionState,
     this.existingPushSubscriptionLoader,
     this.copyLinkToClipboard,
+    this.eventPageLauncher,
   });
 
   final BookingApi? api;
@@ -258,6 +259,7 @@ class HotelBookingPage extends StatefulWidget {
   final String Function()? notificationPermissionState;
   final Future<String> Function()? existingPushSubscriptionLoader;
   final Future<void> Function(String link)? copyLinkToClipboard;
+  final Future<bool> Function(Uri uri)? eventPageLauncher;
 
   @override
   State<HotelBookingPage> createState() => _HotelBookingPageState();
@@ -561,9 +563,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         final today = DateTime.now();
         final todayDate = DateTime(today.year, today.month, today.day);
         final eventStart = DateTime.parse(selectedEvent.startDate);
-        final eventEnd = DateTime.parse(selectedEvent.endDate);
         _checkIn = eventStart.isBefore(todayDate) ? todayDate : eventStart;
-        _checkOut = eventEnd.add(const Duration(days: 1));
+        _checkOut = _checkIn.add(const Duration(days: 1));
       }
       _selectedHotel = hotel;
       _selectedRoom = null;
@@ -652,12 +653,41 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       builder: (dialogContext) => _HotelEventsDialog(
         hotelName: hotel.name,
         loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
-        onBookEvent: (event, packageId) async {
+        onOpenEventPage: (event) async {
           Navigator.of(dialogContext).pop();
-          await _openEventBooking(hotel, event, packageId: packageId);
+          await _openEventPage(event);
         },
       ),
     );
+  }
+
+  Future<void> _openEventPage(HotelEvent event) async {
+    final uri = Uri.tryParse(event.readMoreUrl);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The event page link is unavailable.')),
+        );
+      }
+      return;
+    }
+    try {
+      final opened =
+          await (widget.eventPageLauncher?.call(uri) ??
+              launchUrl(uri, mode: LaunchMode.externalApplication));
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the event page.')),
+        );
+      }
+    } on Exception catch (error, stackTrace) {
+      debugPrint('Opening the event page failed: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the event page.')),
+        );
+      }
+    }
   }
 
   Future<void> _recordListingView(Hotel hotel) async {
@@ -2019,7 +2049,8 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                           'Event selected: ${_selectedEvent!.title}. '
                           'Event booking rates apply only to this booking and '
                           'only within ${_selectedEvent!.startDate} – '
-                          '${_selectedEvent!.endDate}.',
+                          '${_selectedEvent!.endDate}. A one-night stay is '
+                          'preselected, with checkout at 12:00 pm the next day.',
                           style: const TextStyle(
                             color: Color(0xFF245568),
                             fontWeight: FontWeight.w600,
@@ -3215,12 +3246,12 @@ class _HotelEventsDialog extends StatefulWidget {
   const _HotelEventsDialog({
     required this.hotelName,
     required this.loadEvents,
-    required this.onBookEvent,
+    required this.onOpenEventPage,
   });
 
   final String hotelName;
   final Future<List<HotelEvent>> Function() loadEvents;
-  final Future<void> Function(HotelEvent event, String? packageId) onBookEvent;
+  final Future<void> Function(HotelEvent event) onOpenEventPage;
 
   @override
   State<_HotelEventsDialog> createState() => _HotelEventsDialogState();
@@ -3243,6 +3274,50 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
     return start == end
         ? formatter.format(start)
         : '${formatter.format(start)} – ${formatter.format(end)}';
+  }
+
+  Future<void> _showExpandedEventImage(HotelEvent event) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        key: ValueKey('expanded-event-dialog-${event.id}'),
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: InteractiveViewer(
+                minScale: 1,
+                maxScale: 5,
+                child: Center(
+                  child: Image.network(
+                    event.imageUrl,
+                    key: ValueKey('expanded-event-image-${event.id}'),
+                    fit: BoxFit.contain,
+                    semanticLabel: event.title,
+                    errorBuilder: (context, error, stackTrace) => const Icon(
+                      Icons.event_rounded,
+                      size: 64,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: IconButton(
+                tooltip: 'Close expanded event image',
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                icon: const Icon(Icons.close_rounded),
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -3288,26 +3363,29 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (event.imageUrl.isNotEmpty) ...[
-                          ClipRRect(
+                          GestureDetector(
                             key: ValueKey('event-image-${event.id}'),
-                            borderRadius: BorderRadius.circular(10),
-                            child: Image.network(
-                              event.imageUrl,
-                              width: double.infinity,
-                              height: 160,
-                              fit: BoxFit.cover,
-                              semanticLabel: event.title,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  Container(
-                                    height: 160,
-                                    color: const Color(0xFFE8EEF0),
-                                    alignment: Alignment.center,
-                                    child: const Icon(
-                                      Icons.event_rounded,
-                                      size: 38,
-                                      color: Color(0xFF71868C),
+                            onTap: () => _showExpandedEventImage(event),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.network(
+                                event.imageUrl,
+                                width: double.infinity,
+                                height: 160,
+                                fit: BoxFit.cover,
+                                semanticLabel: '${event.title}, expand image',
+                                errorBuilder: (context, error, stackTrace) =>
+                                    Container(
+                                      height: 160,
+                                      color: const Color(0xFFE8EEF0),
+                                      alignment: Alignment.center,
+                                      child: const Icon(
+                                        Icons.event_rounded,
+                                        size: 38,
+                                        color: Color(0xFF71868C),
+                                      ),
                                     ),
-                                  ),
+                              ),
                             ),
                           ),
                           const SizedBox(height: 10),
@@ -3343,28 +3421,26 @@ class _HotelEventsDialogState extends State<_HotelEventsDialog> {
                               width: double.infinity,
                               child: OutlinedButton.icon(
                                 onPressed: () {
-                                  unawaited(
-                                    widget.onBookEvent(event, package.id),
-                                  );
+                                  unawaited(widget.onOpenEventPage(event));
                                 },
-                                icon: const Icon(Icons.hotel_rounded),
+                                icon: const Icon(Icons.open_in_new_rounded),
                                 label: const Text(
-                                  'Book a room with this package',
+                                  'Open event page to book this package',
                                 ),
                               ),
                             ),
                             const SizedBox(height: 8),
                           ],
-                        ] else ...[
+                        ] else if (event.readMoreUrl.isNotEmpty) ...[
                           const SizedBox(height: 8),
                           SizedBox(
                             width: double.infinity,
                             child: OutlinedButton.icon(
                               onPressed: () {
-                                unawaited(widget.onBookEvent(event, null));
+                                unawaited(widget.onOpenEventPage(event));
                               },
-                              icon: const Icon(Icons.hotel_rounded),
-                              label: const Text('Book a room for this event'),
+                              icon: const Icon(Icons.open_in_new_rounded),
+                              label: const Text('Read more about this event'),
                             ),
                           ),
                         ],
