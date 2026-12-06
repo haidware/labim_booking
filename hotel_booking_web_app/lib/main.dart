@@ -233,6 +233,7 @@ class HotelBookingPage extends StatefulWidget {
   const HotelBookingPage({
     super.key,
     this.api,
+    this.initialUri,
     this.apartmentPreview = false,
     this.whatsappLauncher,
     this.pushSubscriptionCreator,
@@ -246,6 +247,7 @@ class HotelBookingPage extends StatefulWidget {
   });
 
   final BookingApi? api;
+  final Uri? initialUri;
   final bool apartmentPreview;
   final Future<bool> Function(Uri uri)? whatsappLauncher;
   final Future<String> Function(String publicKey)? pushSubscriptionCreator;
@@ -396,9 +398,10 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             )
             .toList();
       });
-      final requestedHotel = Uri.base.queryParameters['hotel'];
-      final requestedEvent = Uri.base.queryParameters['event'];
-      final requestedPackage = Uri.base.queryParameters['package'];
+      final initialUri = widget.initialUri ?? Uri.base;
+      final requestedHotel = initialUri.queryParameters['hotel'];
+      final requestedEvent = initialUri.queryParameters['event'];
+      final requestedPackage = initialUri.queryParameters['package'];
       await _loadHotels(hotelSlug: requestedHotel ?? '');
       if (requestedHotel != null && requestedHotel.isNotEmpty) {
         final match = _hotels.where((hotel) => hotel.slug == requestedHotel);
@@ -596,25 +599,10 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
-  Future<void> _showHotelEvents(Hotel hotel, {String? roomNumber}) async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => _HotelEventsDialog(
-        hotelName: hotel.name,
-        loadEvents: () => _api.loadHotelEvents(hotelSlug: hotel.slug),
-        onBook: (event) {
-          Navigator.of(dialogContext).pop();
-          unawaited(_openEventBooking(hotel, event, roomNumber: roomNumber));
-        },
-      ),
-    );
-  }
-
   Future<void> _openEventBooking(
     Hotel hotel,
     HotelEvent event, {
     String? packageId,
-    String? roomNumber,
   }) async {
     if (event.premiumPackages.isEmpty) {
       if (packageId != null && packageId.isNotEmpty) {
@@ -623,7 +611,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         );
       }
       await _openHotel(hotel, selectedEvent: event);
-      await _continueEventBookingForRoom(roomNumber);
       return;
     }
 
@@ -656,20 +643,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         selectedEvent: event,
         selectedPackage: selectedPackage,
       );
-      await _continueEventBookingForRoom(roomNumber);
     }
-  }
-
-  Future<void> _continueEventBookingForRoom(String? roomNumber) async {
-    if (roomNumber == null || !mounted || _error != null) return;
-    if (!_rooms.any((room) => room.number == roomNumber)) {
-      setState(
-        () => _error =
-            'That room is not available for the selected event dates. Choose another room.',
-      );
-      return;
-    }
-    await _selectRoom(roomNumber);
   }
 
   Future<void> _recordListingView(Hotel hotel) async {
@@ -1677,7 +1651,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                             isApartmentPreview: _isApartmentPreview,
                             onTap: () => _openHotel(hotel),
                             onShare: () => _shareHotel(hotel),
-                            onViewEvents: () => _showHotelEvents(hotel),
                           );
                         },
                       );
@@ -2111,15 +2084,6 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                               naira: _naira,
                               selected: _selectedRoom?.number == room.number,
                               isApartmentPreview: _isApartmentPreview,
-                              onEventBooking:
-                                  !_isApartmentPreview && _selectedEvent == null
-                                  ? () => unawaited(
-                                      _showHotelEvents(
-                                        hotel,
-                                        roomNumber: room.number,
-                                      ),
-                                    )
-                                  : null,
                             ),
                           ),
                       ],
@@ -2900,7 +2864,6 @@ class _HotelCard extends StatelessWidget {
     required this.isApartmentPreview,
     required this.onTap,
     required this.onShare,
-    required this.onViewEvents,
   });
 
   final Hotel hotel;
@@ -2908,7 +2871,6 @@ class _HotelCard extends StatelessWidget {
   final bool isApartmentPreview;
   final VoidCallback onTap;
   final VoidCallback onShare;
-  final VoidCallback onViewEvents;
 
   @override
   Widget build(BuildContext context) {
@@ -2970,23 +2932,6 @@ class _HotelCard extends StatelessWidget {
                           ).textTheme.titleLarge?.copyWith(fontSize: 17),
                         ),
                       ),
-                      if (!isApartmentPreview) ...[
-                        const SizedBox(width: 4),
-                        TextButton.icon(
-                          onPressed: onViewEvents,
-                          icon: const Icon(Icons.event_available_rounded),
-                          label: const Text('View Events'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFF17607A),
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            textStyle: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                   const SizedBox(height: 5),
@@ -3222,286 +3167,6 @@ class _EventPremiumPackagesDialog extends StatelessWidget {
           child: const Text('Cancel'),
         ),
       ],
-    );
-  }
-}
-
-class _HotelEventsDialog extends StatefulWidget {
-  const _HotelEventsDialog({
-    required this.hotelName,
-    required this.loadEvents,
-    required this.onBook,
-  });
-
-  final String hotelName;
-  final Future<List<HotelEvent>> Function() loadEvents;
-  final ValueChanged<HotelEvent> onBook;
-
-  @override
-  State<_HotelEventsDialog> createState() => _HotelEventsDialogState();
-}
-
-class _HotelEventsDialogState extends State<_HotelEventsDialog> {
-  late Future<List<HotelEvent>> _eventsFuture;
-  final PageController _pageController = PageController();
-  int _currentPage = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _eventsFuture = widget.loadEvents();
-  }
-
-  @override
-  void dispose() {
-    _pageController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _openReadMore(HotelEvent event) async {
-    final uri = Uri.tryParse(event.readMoreUrl);
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Could not open the event details link.'),
-          ),
-        );
-    }
-  }
-
-  String _eventDates(HotelEvent event) {
-    final start = DateTime.tryParse(event.startDate);
-    final end = DateTime.tryParse(event.endDate);
-    if (start == null || end == null) return '';
-    final dateFormat = DateFormat('d MMM yyyy');
-    return start == end
-        ? dateFormat.format(start)
-        : '${dateFormat.format(start)} – ${dateFormat.format(end)}';
-  }
-
-  Widget _buildEventSlide(HotelEvent event, double width) {
-    final wide = width >= 640;
-    final image = ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: SizedBox.expand(
-        child: Image.network(
-          event.imageUrl,
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) => Container(
-            color: const Color(0xFFEAF3F4),
-            alignment: Alignment.center,
-            child: const Icon(
-              Icons.event_outlined,
-              size: 52,
-              color: Color(0xFF17607A),
-            ),
-          ),
-        ),
-      ),
-    );
-    final details = Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            event.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              color: const Color(0xFF153D4C),
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _eventDates(event),
-            style: const TextStyle(
-              color: Color(0xFF17607A),
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Text(
-                event.description,
-                style: const TextStyle(color: Color(0xFF596B70), height: 1.5),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: event.readMoreUrl.isEmpty
-                    ? null
-                    : () => _openReadMore(event),
-                child: const Text('Read more'),
-              ),
-              FilledButton.icon(
-                onPressed: () => widget.onBook(event),
-                icon: const Icon(Icons.hotel_rounded),
-                label: Text(
-                  event.premiumPackages.isEmpty
-                      ? 'Book event'
-                      : 'Choose package',
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (wide) {
-          return Row(
-            children: [
-              Expanded(flex: 5, child: image),
-              const SizedBox(width: 8),
-              Expanded(flex: 6, child: details),
-            ],
-          );
-        }
-        return Column(
-          children: [
-            SizedBox(height: 190, child: image),
-            Expanded(child: details),
-          ],
-        );
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final screenSize = MediaQuery.sizeOf(context);
-    return Dialog(
-      insetPadding: const EdgeInsets.all(16),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 960, maxHeight: 640),
-        child: SizedBox(
-          width: screenSize.width * 0.9,
-          height: screenSize.height * 0.82,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${widget.hotelName} events',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: FutureBuilder<List<HotelEvent>>(
-                    future: _eventsFuture,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState != ConnectionState.done) {
-                        return const Center(child: CircularProgressIndicator());
-                      }
-                      if (snapshot.hasError) {
-                        final message = snapshot.error is BookingApiException
-                            ? (snapshot.error as BookingApiException).message
-                            : 'Could not load hotel events. Please try again.';
-                        return _EmptyPanel(
-                          icon: Icons.event_busy_rounded,
-                          title: 'Events are unavailable',
-                          detail: message,
-                        );
-                      }
-                      final events = snapshot.data ?? const <HotelEvent>[];
-                      if (events.isEmpty) {
-                        return const _EmptyPanel(
-                          icon: Icons.event_busy_rounded,
-                          title: 'No upcoming events',
-                          detail: 'Check back later for events at this hotel.',
-                        );
-                      }
-                      return Column(
-                        children: [
-                          Expanded(
-                            child: PageView.builder(
-                              controller: _pageController,
-                              itemCount: events.length,
-                              onPageChanged: (page) =>
-                                  setState(() => _currentPage = page),
-                              itemBuilder: (context, index) {
-                                return Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                  ),
-                                  child: LayoutBuilder(
-                                    builder: (context, constraints) =>
-                                        _buildEventSlide(
-                                          events[index],
-                                          constraints.maxWidth,
-                                        ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                          if (events.length > 1)
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Previous event',
-                                  onPressed: _currentPage == 0
-                                      ? null
-                                      : () => _pageController.previousPage(
-                                          duration: const Duration(
-                                            milliseconds: 220,
-                                          ),
-                                          curve: Curves.easeOut,
-                                        ),
-                                  icon: const Icon(Icons.chevron_left_rounded),
-                                ),
-                                Text('${_currentPage + 1} of ${events.length}'),
-                                IconButton(
-                                  tooltip: 'Next event',
-                                  onPressed: _currentPage >= events.length - 1
-                                      ? null
-                                      : () => _pageController.nextPage(
-                                          duration: const Duration(
-                                            milliseconds: 220,
-                                          ),
-                                          curve: Curves.easeOut,
-                                        ),
-                                  icon: const Icon(Icons.chevron_right_rounded),
-                                ),
-                              ],
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -3930,29 +3595,15 @@ class _SelectableRoomCard extends StatelessWidget {
     required this.naira,
     required this.selected,
     required this.isApartmentPreview,
-    this.onEventBooking,
   });
 
   final HotelRoom room;
   final NumberFormat naira;
   final bool selected;
   final bool isApartmentPreview;
-  final VoidCallback? onEventBooking;
 
   @override
   Widget build(BuildContext context) {
-    final eventBooking = onEventBooking == null
-        ? null
-        : TextButton(
-            onPressed: onEventBooking,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF17607A),
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              minimumSize: const Size(0, 40),
-            ),
-            child: const Text('Event booking', maxLines: 1),
-          );
-
     return Material(
       color: Colors.white,
       shape: RoundedRectangleBorder(
@@ -4046,7 +3697,6 @@ class _SelectableRoomCard extends StatelessWidget {
                   value: room.number,
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  secondary: eventBooking,
                   title: Text(
                     isApartmentPreview
                         ? 'Select this apartment'

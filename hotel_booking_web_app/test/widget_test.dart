@@ -497,40 +497,9 @@ class _DiscountBookingApi extends _BookingFlowApi {
 }
 
 void main() {
-  testWidgets('View Events selects an event before loading hotel rooms', (
+  testWidgets('hotel room selection stays standard without an event link', (
     tester,
   ) async {
-    final api = _BookingFlowApi();
-    await tester.pumpWidget(
-      HotelBookingApp(
-        bookingPage: HotelBookingPage(
-          api: api,
-          installPromptDismissed: () => true,
-          installPromptPlatform: () => 'android',
-          isRunningAsInstalledApp: () => true,
-          notificationPermissionState: () => 'unsupported',
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('View Events'));
-    await tester.tap(find.text('View Events'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Test Festival'), findsOneWidget);
-    expect(find.text('Read more'), findsOneWidget);
-    expect(find.text('Book event'), findsOneWidget);
-    await tester.tap(find.text('Book event'));
-    await tester.pumpAndSettle();
-
-    expect(api.lastLoadedEventId, 'event-1');
-    expect(
-      find.textContaining('Event selected: Test Festival'),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('room event booking keeps the selected room', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -550,33 +519,35 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('View Events'), findsNothing);
     await tester.ensureVisible(find.text('Labim Hotel and Suite'));
     await tester.tap(find.text('Labim Hotel and Suite'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Event booking'));
-    expect(find.text('Event booking'), findsOneWidget);
 
-    await tester.tap(find.text('Event booking'));
+    expect(find.text('Event booking'), findsNothing);
+    await tester.ensureVisible(find.text('Select this room'));
+    await tester.tap(find.text('Select this room'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Book event'));
-    await tester.pumpAndSettle();
-
-    expect(api.lastLoadedEventId, 'event-1');
-    expect(
-      find.textContaining('Event selected: Test Festival'),
-      findsOneWidget,
-    );
     expect(find.text('Guest details'), findsOneWidget);
+    expect(find.textContaining('Event selected:'), findsNothing);
   });
 
-  testWidgets('premium event booking requires a package selection', (
+  testWidgets('Controller package link carries the package into room selection', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final api = _PremiumBookingFlowApi();
     await tester.pumpWidget(
       HotelBookingApp(
         bookingPage: HotelBookingPage(
           api: api,
+          initialUri: Uri.parse(
+            'https://naijarooms.com/?hotel=labim-hotel&event=event-1&package=package-1',
+          ),
           installPromptDismissed: () => true,
           installPromptPlatform: () => 'android',
           isRunningAsInstalledApp: () => true,
@@ -585,20 +556,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('View Events'));
-    await tester.tap(find.text('View Events'));
-    await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Choose package'));
-    await tester.pumpAndSettle();
-    expect(find.text('Festival Premium'), findsOneWidget);
-    expect(find.text('One event ticket: ₦7,000'), findsOneWidget);
-    await tester.tap(find.text('Select package'));
-    await tester.pumpAndSettle();
-
+    expect(find.text('View Events'), findsNothing);
+    expect(find.text('Event booking'), findsNothing);
     expect(api.lastLoadedEventId, 'event-1');
     expect(find.text('Premium package: Festival Premium'), findsOneWidget);
     expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
+    await tester.ensureVisible(find.text('Select this room'));
+    await tester.tap(find.text('Select this room'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Guest details'), findsOneWidget);
+    expect(find.text('Premium package: Festival Premium'), findsNWidgets(2));
+    expect(find.textContaining('Festival shuttle'), findsNWidgets(2));
+    expect(find.textContaining('Estimated Paystack total'), findsOneWidget);
   });
 
   test('hotel JSON includes its description and photo gallery', () {
