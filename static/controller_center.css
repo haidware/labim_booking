@@ -254,6 +254,15 @@
   font: inherit;
 }
 
+.controller-page-content .event-image-preview {
+  display: block;
+  width: min(100%, 520px);
+  max-height: 240px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
 .controller-page-content .event-rate-fields {
   flex: 1 1 100%;
   min-width: min(100%, 460px);

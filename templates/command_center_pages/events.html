@@ -1,7 +1,7 @@
 {% macro event_form(hotel, event=None) %}
 <details {% if event is none %}open{% endif %}>
   <summary>{{ 'Add an event' if event is none else event.title }}</summary>
-  <form method="post" action="{{ url_for('save_command_center_hotel_event', hotel_id=hotel.id) }}">
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('save_command_center_hotel_event', hotel_id=hotel.id) }}">
     <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
     <input type="hidden" name="event_id" value="{{ event.id if event else '' }}">
     <label>Event title
@@ -13,8 +13,12 @@
     <label>Ends on
       <input type="date" name="end_date" value="{{ event.end_date if event else today }}" required>
     </label>
-    <label class="event-wide-field">Image URL (HTTPS)
-      <input type="url" name="image_url" value="{{ event.image_url if event else '' }}" placeholder="https://…" required>
+    {% if event and event.image_url %}
+    <img class="event-image-preview" src="{{ event.image_url }}" alt="{{ event.title }} current event image">
+    {% endif %}
+    <label class="event-wide-field">Event image
+      <input type="file" name="event_image" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" {% if event is none %}required{% endif %}>
+      <small>JPG, PNG, or WebP, up to 5 MB. {% if event %}Leave empty to keep the current image.{% endif %}</small>
     </label>
     <label class="event-wide-field">Event write-up
       <textarea name="description" rows="4" maxlength="3000" placeholder="Describe this event for guests">{{ event.description if event else '' }}</textarea>
@@ -146,7 +150,7 @@
 <section class="data-panel">
   <div class="panel-heading">
     <strong>Controller-managed hotel events</strong>
-    <small>Each event appears in its hotel’s View Events carousel. Guests can read more or start hotel booking with that event selected. An event’s rates are never applied unless the guest selects that event.</small>
+    <small>Guests can view each event from its hotel card. Premium-package room bookings start from the Controller-generated package link.</small>
   </div>
   {% if hotels %}
   {% for hotel in hotels %}

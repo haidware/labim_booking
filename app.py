@@ -336,6 +336,41 @@ def save_hotel_photos(uploaded_files):
         raise
 
 
+def save_hotel_event_image(hotel_id, uploaded_file):
+    validated_upload = _validate_photo_uploads(
+        [uploaded_file], "event", 1
+    )[0]
+    extension, content, content_type = validated_upload
+    photo_path = f"{hotel_id}/{uuid4().hex}{extension}"
+    if SUPABASE_ENABLED:
+        admin = get_supabase_admin()
+        try:
+            admin.storage.from_(ROOM_PHOTO_BUCKET).upload(
+                photo_path,
+                content,
+                {"content-type": content_type, "upsert": "true"},
+            )
+        except Exception:
+            app.logger.exception(
+                "Could not upload event image for hotel %s", hotel_id
+            )
+            raise
+        return online_photo_url(photo_path)
+
+    destination = ROOM_PHOTO_DIRECTORY / photo_path
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+    except OSError:
+        app.logger.exception(
+            "Could not save event image for hotel %s", hotel_id
+        )
+        if destination.is_file():
+            destination.unlink()
+        raise
+    return url_for("online_room_photo", photo_path=photo_path, _external=True)
+
+
 def hotel_photo_paths(hotel):
     paths = hotel.get("photo_paths") or []
     if isinstance(paths, str):
@@ -6541,9 +6576,14 @@ def save_command_center_hotel_event(hotel_id):
         existing = hotel_event(hotel_id, event_id, active_only=False)
         if not existing:
             abort(404)
+    uploaded_event_image = request.files.get("event_image")
+    if not (uploaded_event_image and uploaded_event_image.filename) and not (
+        existing and existing.get("image_url")
+    ):
+        flash("Upload an event image.", "error")
+        return redirect(url_for("command_center_events"))
     title = form_text(request.form.get("title"))
     description = form_text(request.form.get("description"))
-    image_url = form_text(request.form.get("image_url"))
     read_more_url = form_text(request.form.get("read_more_url"))
     if not title or len(title) > 160:
         flash("Enter an event title of no more than 160 characters.", "error")
@@ -6556,13 +6596,7 @@ def save_command_center_hotel_event(hotel_id):
     except ValueError as error:
         flash(str(error), "error")
         return redirect(url_for("command_center_events"))
-    for label, value, required in (
-        ("Event image", image_url, True),
-        ("Read more link", read_more_url, False),
-    ):
-        if required and not value:
-            flash(f"{label} is required.", "error")
-            return redirect(url_for("command_center_events"))
+    for label, value in (("Read more link", read_more_url),):
         if value:
             parsed_url = urlparse(value)
             if (
@@ -6607,6 +6641,20 @@ def save_command_center_hotel_event(hotel_id):
     except (TypeError, ValueError):
         flash("Enter a valid event booking rate for each selected category.", "error")
         return redirect(url_for("command_center_events"))
+
+    image_url = existing.get("image_url", "") if existing else ""
+    if uploaded_event_image and uploaded_event_image.filename:
+        try:
+            image_url = save_hotel_event_image(hotel_id, uploaded_event_image)
+        except ValueError as error:
+            flash(str(error), "error")
+            return redirect(url_for("command_center_events"))
+        except Exception:
+            app.logger.exception(
+                "Could not upload event image for hotel %s", hotel_id
+            )
+            flash("Could not upload event image. Please try again.", "error")
+            return redirect(url_for("command_center_events"))
 
     event_id = event_id or str(uuid4())
     timestamp = now_iso()

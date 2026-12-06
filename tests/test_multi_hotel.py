@@ -1925,6 +1925,9 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b'name="start_date"', dashboard.data)
         self.assertIn(b'name="end_date"', dashboard.data)
         self.assertIn(b"Event booking rate", dashboard.data)
+        self.assertIn(b'name="event_image"', dashboard.data)
+        self.assertIn(b'enctype="multipart/form-data"', dashboard.data)
+        self.assertNotIn(b"Image URL (HTTPS)", dashboard.data)
         with controller.session_transaction() as current_session:
             csrf_token = current_session["controller_csrf_token"]
 
@@ -1936,7 +1939,11 @@ class MultiHotelFlowTests(unittest.TestCase):
                 "csrf_token": csrf_token,
                 "title": "Summer Festival",
                 "description": "A weekend of live music and local food.",
-                "image_url": "https://example.com/summer-festival.jpg",
+                "event_image": (
+                    BytesIO(b"\x89PNG\r\n\x1a\nsummer festival image"),
+                    "summer-festival.png",
+                    "image/png",
+                ),
                 "read_more_url": "https://example.com/summer-festival",
                 "start_date": event_start.isoformat(),
                 "end_date": event_end.isoformat(),
@@ -1999,7 +2006,13 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertEqual(events_response.status_code, 200)
         event_payload = events_response.get_json()["events"][0]
         self.assertEqual(event_payload["id"], event_id)
+        self.assertIn("/room-photos/", event_payload["image_url"])
         self.assertEqual(event_payload["read_more_url"], "https://example.com/summer-festival")
+        uploaded_image = self.app_module.app.test_client().get(
+            urlparse(event_payload["image_url"]).path
+        )
+        self.assertEqual(uploaded_image.status_code, 200)
+        self.assertTrue(uploaded_image.data.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(
             event_payload["premium_packages"][0]["id"],
             "17bb559b-15db-4bfc-a0ca-37f3c5a1f2c8",
