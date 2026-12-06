@@ -6736,7 +6736,11 @@ def save_command_center_hotel_event(hotel_id):
             )
         db.commit()
     flash("Hotel event saved.", "success")
-    return redirect(url_for("command_center_events"))
+    return redirect(url_for(
+        "command_center_events",
+        saved_event_id=event_id,
+        _anchor=f"hotel-event-{event_id}",
+    ))
 
 
 @app.post("/commandcenter/hotel-payments/<reference>/remit")

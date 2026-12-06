@@ -1,5 +1,7 @@
 {% macro event_form(hotel, event=None) %}
-<details {% if event is none %}open{% endif %}>
+<details
+  {% if event %}id="hotel-event-{{ event.id }}"{% endif %}
+  {% if event is none or request.args.get('saved_event_id') == event.id %}open{% endif %}>
   <summary>{{ 'Add an event' if event is none else event.title }}</summary>
   <form method="post" enctype="multipart/form-data" action="{{ url_for('save_command_center_hotel_event', hotel_id=hotel.id) }}">
     <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">

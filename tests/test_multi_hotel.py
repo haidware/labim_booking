@@ -1971,6 +1971,10 @@ class MultiHotelFlowTests(unittest.TestCase):
                 (hotel_id,),
             ).fetchone()
             event_id = event["id"]
+            self.assertIn(
+                f"saved_event_id={event_id}", response.headers["Location"]
+            )
+            self.assertIn(f"#hotel-event-{event_id}", response.headers["Location"])
             saved_rate = self.app_module.get_db().execute(
                 """SELECT nightly_rate FROM hotel_event_room_rates
                 WHERE event_id = ? AND room_type = 'Standard Suite'""",
@@ -1981,9 +1985,13 @@ class MultiHotelFlowTests(unittest.TestCase):
             self.assertEqual(event["end_date"], event_end.isoformat())
             self.assertEqual(event["is_active"], 1)
             self.assertEqual(saved_rate["nightly_rate"], 42000)
-        event_dashboard = controller.get("/commandcenter/events")
+        event_dashboard = controller.get(response.headers["Location"])
         self.assertEqual(event_dashboard.status_code, 200)
         self.assertIn(b"Summer Festival", event_dashboard.data)
+        self.assertRegex(
+            event_dashboard.data.decode(),
+            rf'<details[^>]*id="hotel-event-{event_id}"[^>]*open',
+        )
         self.assertIn(b'value="42000"', event_dashboard.data)
         self.assertIn(b"Premium Festival hotel and event link", event_dashboard.data)
         self.assertIn(b"Include guaranteed partner fee", event_dashboard.data)
