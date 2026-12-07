@@ -1910,7 +1910,12 @@ class MultiHotelFlowTests(unittest.TestCase):
         controller = self.app_module.app.test_client()
         with controller.session_transaction() as current_session:
             current_session["user_role"] = "controller"
-        controller.get("/commandcenter/events")
+        events_page = controller.get("/commandcenter/events")
+        self.assertEqual(events_page.status_code, 200)
+        self.assertIn(
+            b'<label data-partner-fee-field hidden>Guaranteed partner fee',
+            events_page.data,
+        )
         with controller.session_transaction() as current_session:
             csrf_token = current_session["controller_csrf_token"]
 
@@ -2083,6 +2088,10 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(b'value="42000"', event_dashboard.data)
         self.assertIn(b"Premium Festival hotel and event link", event_dashboard.data)
         self.assertIn(b"Include guaranteed partner fee", event_dashboard.data)
+        self.assertIn(
+            b'<label data-partner-fee-field>Guaranteed partner fee',
+            event_dashboard.data,
+        )
         self.assertIn(
             b"Open hotel description with this event and package",
             event_dashboard.data,

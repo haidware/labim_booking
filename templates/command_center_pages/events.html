@@ -67,7 +67,7 @@
             <input type="checkbox" data-package-field="partner_fee_enabled" value="1" {% if package.partner_fee > 0 %}checked{% endif %}>
             Include guaranteed partner fee
           </label>
-          <label>Guaranteed partner fee (₦, once per booking)
+          <label data-partner-fee-field{% if package.partner_fee <= 0 %} hidden{% endif %}>Guaranteed partner fee (₦, once per booking)
             <input type="number" data-package-field="partner_fee" name="packages[{{ package_index }}][partner_fee]" min="0" max="1000000000" step="1" value="{{ package.partner_fee }}" {% if package.partner_fee <= 0 %}disabled{% endif %}>
           </label>
           <input type="hidden" data-package-field="charge_count" name="packages[{{ package_index }}][charge_count]" value="{{ package.additional_charges|length }}">
@@ -107,7 +107,7 @@
             <input type="checkbox" data-package-field="partner_fee_enabled" value="1">
             Include guaranteed partner fee
           </label>
-          <label>Guaranteed partner fee (₦, once per booking)
+          <label data-partner-fee-field hidden>Guaranteed partner fee (₦, once per booking)
             <input type="number" data-package-field="partner_fee" min="0" max="1000000000" step="1" value="0" disabled>
           </label>
           <input type="hidden" data-package-field="charge_count" value="0">
@@ -177,6 +177,12 @@ document.querySelectorAll('[data-event-packages]').forEach((container) => {
   const packageTemplate = container.querySelector('[data-package-template]');
   const chargeTemplate = container.querySelector('[data-charge-template]');
 
+  const syncPartnerFee = (packageRow) => {
+    const enabled = packageRow.querySelector('[data-package-field="partner_fee_enabled"]').checked;
+    packageRow.querySelector('[data-partner-fee-field]').hidden = !enabled;
+    packageRow.querySelector('[data-package-field="partner_fee"]').disabled = !enabled;
+  };
+
   const syncNames = () => {
     const packages = [...packageList.querySelectorAll('[data-package-row]')];
     packageCount.value = packages.length;
@@ -187,8 +193,7 @@ document.querySelectorAll('[data-event-packages]').forEach((container) => {
       packageRow.querySelector('[data-package-field="ticket_fee"]').name = `packages[${packageIndex}][ticket_fee]`;
       packageRow.querySelector('[data-package-field="partner_fee_enabled"]').name = `packages[${packageIndex}][partner_fee_enabled]`;
       packageRow.querySelector('[data-package-field="partner_fee"]').name = `packages[${packageIndex}][partner_fee]`;
-      packageRow.querySelector('[data-package-field="partner_fee"]').disabled =
-        !packageRow.querySelector('[data-package-field="partner_fee_enabled"]').checked;
+      syncPartnerFee(packageRow);
       packageRow.querySelector('[data-package-field="charge_count"]').name = `packages[${packageIndex}][charge_count]`;
       const charges = [...packageRow.querySelectorAll('[data-charge-row]')];
       packageRow.querySelector('[data-package-field="charge_count"]').value = charges.length;
@@ -220,8 +225,7 @@ document.querySelectorAll('[data-event-packages]').forEach((container) => {
   container.addEventListener('change', (event) => {
     const checkbox = event.target;
     if (!checkbox.matches('[data-package-field="partner_fee_enabled"]')) return;
-    checkbox.closest('[data-package-row]').querySelector('[data-package-field="partner_fee"]').disabled =
-      !checkbox.checked;
+    syncPartnerFee(checkbox.closest('[data-package-row]'));
   });
 
   form.addEventListener('submit', syncNames);
