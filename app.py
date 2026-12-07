@@ -496,15 +496,17 @@ def hotel_event(hotel_id, event_id, *, active_only=True):
         return None
     if SUPABASE_ENABLED:
         query = get_supabase_admin().table("hotel_events").select(
-            "id, hotel_id, title, description, start_date, end_date, "
-            "premium_packages, is_active"
+            "id, hotel_id, title, description, image_url, read_more_url, "
+            "start_date, end_date, premium_packages, is_active, "
+            "created_at, updated_at"
         ).eq("id", event_id).eq("hotel_id", hotel_id)
         if active_only:
             query = query.eq("is_active", True)
         rows = query.limit(1).execute().data
         return normalize_hotel_event(rows[0]) if rows else None
-    query = """SELECT id, hotel_id, title, description, start_date, end_date,
-        is_active, premium_packages_json FROM hotel_events
+    query = """SELECT id, hotel_id, title, description, image_url, read_more_url,
+        start_date, end_date, is_active, premium_packages_json, created_at,
+        updated_at FROM hotel_events
         WHERE id = ? AND hotel_id = ?"""
     values = [event_id, hotel_id]
     if active_only:

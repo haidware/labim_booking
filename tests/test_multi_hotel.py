@@ -1901,6 +1901,94 @@ class MultiHotelFlowTests(unittest.TestCase):
         package = self.app_module.parse_event_packages(package_form)[0]
         self.assertEqual(package["partner_fee"], 12000)
 
+    def test_saved_hotel_event_can_replace_or_keep_its_image(self):
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager, "Editable Event Hotel", "editable-event",
+            "1 Main Road", "Lagos", "Lagos",
+        )
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+        controller.get("/commandcenter/events")
+        with controller.session_transaction() as current_session:
+            csrf_token = current_session["controller_csrf_token"]
+
+        event_start = date.today() + timedelta(days=4)
+        event_data = {
+            "csrf_token": csrf_token,
+            "title": "Editable Festival",
+            "description": "Original description.",
+            "read_more_url": "https://example.com/editable-festival",
+            "start_date": event_start.isoformat(),
+            "end_date": event_start.isoformat(),
+            "package_count": "0",
+            "is_active": "1",
+        }
+        created = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/events",
+            data={
+                **event_data,
+                "event_image": (
+                    BytesIO(b"\x89PNG\r\n\x1a\noriginal image"),
+                    "original.png",
+                    "image/png",
+                ),
+            },
+        )
+        self.assertEqual(created.status_code, 302)
+        with self.app_module.app.app_context():
+            saved = self.app_module.get_db().execute(
+                """SELECT id, image_url, created_at FROM hotel_events
+                WHERE hotel_id = ?""",
+                (hotel_id,),
+            ).fetchone()
+            event_id = saved["id"]
+            original_created_at = saved["created_at"]
+            original_image_url = saved["image_url"]
+
+        edited = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/events",
+            data={
+                **event_data,
+                "event_id": event_id,
+                "title": "Edited Festival",
+                "description": "Updated description.",
+                "event_image": (
+                    BytesIO(b"\x89PNG\r\n\x1a\nreplacement image"),
+                    "replacement.png",
+                    "image/png",
+                ),
+            },
+        )
+        self.assertEqual(edited.status_code, 302)
+        with self.app_module.app.app_context():
+            saved = self.app_module.get_db().execute(
+                "SELECT title, image_url, created_at FROM hotel_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            replaced_image_url = saved["image_url"]
+            self.assertEqual(saved["title"], "Edited Festival")
+            self.assertNotEqual(replaced_image_url, original_image_url)
+            self.assertEqual(saved["created_at"], original_created_at)
+
+        edited_without_replacement = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/events",
+            data={
+                **event_data,
+                "event_id": event_id,
+                "title": "Edited Festival",
+                "description": "Updated description.",
+            },
+        )
+        self.assertEqual(edited_without_replacement.status_code, 302)
+        with self.app_module.app.app_context():
+            saved = self.app_module.get_db().execute(
+                "SELECT image_url FROM hotel_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            self.assertEqual(saved["image_url"], replaced_image_url)
+
     def test_hotel_event_rates_apply_only_after_event_selection(self):
         manager = self.app_module.app.test_client()
         hotel_id = self.register_hotel(
