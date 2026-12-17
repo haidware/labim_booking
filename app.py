@@ -3271,6 +3271,144 @@ def available_online_rooms(check_in, check_out, hotel_id=None, event_id=None):
     return available
 
 
+def available_online_rooms_for_public_hotels(check_in, check_out, hotels):
+    hotel_ids = [str(hotel["id"]) for hotel in hotels]
+    if not hotel_ids:
+        return {}
+    expire_online_booking_holds()
+
+    active_statuses = ("booked", "checked_in", "pending_payment")
+    if SUPABASE_ENABLED:
+        client = get_supabase_admin()
+        room_rows = client.table("rooms").select(
+            "hotel_id, number, name, beds, rate, status"
+        ).in_("hotel_id", hotel_ids).order("number").execute().data
+        listing_rows = client.table("online_room_listings").select(
+            "hotel_id, room_number, description, photo_path, photo_paths, "
+            "video_path, enabled"
+        ).in_("hotel_id", hotel_ids).eq("enabled", True).execute().data
+        reservation_rows = client.table("reservations").select(
+            "hotel_id, room_number, check_in, check_out, status, "
+            "payment_status, hold_expires_at"
+        ).in_("hotel_id", hotel_ids).in_(
+            "status", list(active_statuses)
+        ).lt("check_in", check_out.isoformat()).gt(
+            "check_out", check_in.isoformat()
+        ).execute().data
+        pricing_rows = client.table("hotels").select(
+            "id, pricing_mode, discount_percent, discount_start_date, "
+            "discount_end_date, discount_cancelled_at"
+        ).in_("id", hotel_ids).execute().data
+    else:
+        hotel_placeholders = ", ".join("?" for _ in hotel_ids)
+        status_placeholders = ", ".join("?" for _ in active_statuses)
+        room_rows = [
+            dict(row) for row in get_db().execute(
+                f"""SELECT hotel_id, number, name, beds, rate, status
+                FROM rooms WHERE hotel_id IN ({hotel_placeholders})
+                ORDER BY number""",
+                hotel_ids,
+            ).fetchall()
+        ]
+        listing_rows = [
+            dict(row) for row in get_db().execute(
+                f"""SELECT hotel_id, room_number, description, photo_path,
+                photo_paths, video_path, enabled FROM online_room_listings
+                WHERE hotel_id IN ({hotel_placeholders}) AND enabled = 1""",
+                hotel_ids,
+            ).fetchall()
+        ]
+        reservation_rows = [
+            dict(row) for row in get_db().execute(
+                f"""SELECT hotel_id, room_number, check_in, check_out, status,
+                payment_status, hold_expires_at FROM reservations
+                WHERE hotel_id IN ({hotel_placeholders})
+                AND status IN ({status_placeholders})
+                AND check_in < ? AND check_out > ?""",
+                (
+                    *hotel_ids, *active_statuses,
+                    check_out.isoformat(), check_in.isoformat(),
+                ),
+            ).fetchall()
+        ]
+        pricing_rows = [
+            dict(row) for row in get_db().execute(
+                f"""SELECT id, pricing_mode, discount_percent,
+                discount_start_date, discount_end_date, discount_cancelled_at
+                FROM hotels WHERE id IN ({hotel_placeholders})""",
+                hotel_ids,
+            ).fetchall()
+        ]
+
+    listing_by_room = {
+        (str(listing["hotel_id"]), str(listing["room_number"])): listing
+        for listing in listing_rows
+    }
+    reservations_by_room = {}
+    for stay in reservation_rows:
+        key = (str(stay["hotel_id"]), str(stay["room_number"]))
+        reservations_by_room.setdefault(key, []).append(stay)
+    pricing_by_hotel = {
+        str(pricing["id"]): pricing for pricing in pricing_rows
+    }
+    rooms_by_hotel = {hotel_id: [] for hotel_id in hotel_ids}
+
+    for row in room_rows:
+        hotel_id = str(row["hotel_id"])
+        room_number = str(row["number"])
+        listing = listing_by_room.get((hotel_id, room_number))
+        if not listing:
+            continue
+        photo_paths = room_photo_paths(listing)
+        room = {
+            "hotel_id": hotel_id,
+            "number": room_number,
+            "type": row["name"],
+            "beds": row["beds"],
+            "rate": row["rate"],
+            "status": str(row["status"]).capitalize(),
+            "guest": "",
+            "active_booking": False,
+            **listing,
+            "photo_paths": photo_paths,
+            "photo_urls": [online_photo_url(path) for path in photo_paths],
+            "video_url": online_room_video_url(listing.get("video_path", "")),
+        }
+        if room["status"].strip().lower() != "available":
+            continue
+        if not room["photo_urls"] and not room["video_url"]:
+            continue
+        collision = False
+        for stay in reservations_by_room.get((hotel_id, room_number), []):
+            if stay["status"] == "pending_payment" and (
+                stay.get("payment_status") != "paid"
+                and not timestamp_is_future(stay.get("hold_expires_at"))
+            ):
+                continue
+            if check_in < date.fromisoformat(str(stay["check_out"])) and (
+                check_out > date.fromisoformat(str(stay["check_in"]))
+            ):
+                collision = True
+                break
+        if collision:
+            continue
+
+        pricing = pricing_by_hotel.get(hotel_id)
+        discount_percent = active_hotel_discount_percent(
+            hotel_id, hotel=pricing or {}
+        )
+        original_rate = int(room["rate"])
+        room["original_rate"] = original_rate
+        room["pricing_mode"] = (
+            (pricing or {}).get("pricing_mode") or "discount"
+        )
+        room["flat_rate"] = None
+        room["discount_percent"] = discount_percent
+        room["rate"] = discounted_room_rate(original_rate, discount_percent)
+        rooms_by_hotel[hotel_id].append(room)
+    return rooms_by_hotel
+
+
 def price_range_bounds(price_range):
     for key, _label, minimum, maximum_exclusive in PUBLIC_PRICE_RANGES:
         if price_range == key:
@@ -5382,11 +5520,12 @@ def public_booking_api_hotels():
     hotels = public_hotels()
     if requested_slug:
         hotels = [hotel for hotel in hotels if hotel["slug"] == requested_slug]
+    rooms_by_hotel = available_online_rooms_for_public_hotels(
+        check_in, check_out, hotels
+    )
     hotel_results = []
     for hotel in hotels:
-        rooms = available_online_rooms(
-            check_in, check_out, hotel_id=hotel["id"]
-        )
+        rooms = rooms_by_hotel.get(str(hotel["id"]), [])
         matching_rooms = filter_rooms_by_price_range(rooms, price_range)
         if not matching_rooms:
             if not requested_slug:

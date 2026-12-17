@@ -1220,11 +1220,17 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn(f"/room-videos/{hotel_id}/".encode(), hotel_directory.data)
         self.assertNotIn(b"hotel-photo-gallery", hotel_directory.data)
         self.assertNotIn(b"Flutter No Vacancy Hotel", hotel_directory.data)
-        hotels_response = guest.get("/api/public/hotels", query_string={
-            "check_in": check_in,
-            "check_out": check_out,
-            "city": "flutter",
-        })
+        with patch.object(
+            self.app_module,
+            "expire_online_booking_holds",
+            wraps=self.app_module.expire_online_booking_holds,
+        ) as expire_holds:
+            hotels_response = guest.get("/api/public/hotels", query_string={
+                "check_in": check_in,
+                "check_out": check_out,
+                "city": "flutter",
+            })
+        self.assertEqual(expire_holds.call_count, 1)
         self.assertEqual(hotels_response.status_code, 200)
         self.assertEqual(
             hotels_response.headers["Access-Control-Allow-Origin"], "*"
