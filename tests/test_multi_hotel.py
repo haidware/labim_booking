@@ -2840,6 +2840,152 @@ class MultiHotelFlowTests(unittest.TestCase):
         get_request_client.assert_not_called()
         query.eq.assert_called_once_with("hotel_id", "hotel-123")
 
+    def test_controller_can_upload_hotel_advert_from_registrations(self):
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+        self.assertEqual(
+            controller.get("/commandcenter/registrations").status_code, 200
+        )
+        with controller.session_transaction() as current_session:
+            csrf_token = current_session["controller_csrf_token"]
+
+        registration_id = self.issue_hotel_registration_id()
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager,
+            "Controller Advert Hotel",
+            "controller-advert",
+            "8 Market Road",
+            "Preview City",
+            "Lagos",
+            registration_id=registration_id,
+        )
+        registrations_page = controller.get("/commandcenter/registrations")
+        self.assertEqual(registrations_page.status_code, 200)
+        self.assertIn(b"Add video", registrations_page.data)
+        self.assertIn(
+            f"hotel-advert-{hotel_id}".encode(), registrations_page.data
+        )
+        self.assertIn(b"room_video_upload.js", registrations_page.data)
+        self.assertIn(
+            f"/commandcenter/hotels/{hotel_id}/advert-video".encode(),
+            registrations_page.data,
+        )
+        registrations_page.close()
+
+        manager_upload = manager.post(
+            f"/commandcenter/hotels/{hotel_id}/advert-video",
+            data={"csrf_token": csrf_token},
+        )
+        self.assertEqual(manager_upload.status_code, 302)
+        self.assertIn(
+            "/login/controller", manager_upload.headers["Location"]
+        )
+        invalid_csrf = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/advert-video",
+            data={"csrf_token": "invalid"},
+        )
+        self.assertEqual(invalid_csrf.status_code, 302)
+
+        with patch.object(
+            self.app_module, "_video_container_duration_seconds", return_value=45
+        ):
+            upload_response = controller.post(
+                f"/commandcenter/hotels/{hotel_id}/advert-video",
+                data={
+                    "csrf_token": csrf_token,
+                    "video": (
+                        BytesIO(b"controller hotel advert video"),
+                        "hotel-advert.mp4",
+                        "video/mp4",
+                    ),
+                },
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(upload_response.status_code, 302)
+        self.assertIn(
+            "/commandcenter/registrations",
+            upload_response.headers["Location"],
+        )
+        with self.app_module.app.app_context():
+            saved_video_path = self.app_module.hotel_details(hotel_id)[
+                "advert_video_path"
+            ]
+        self.assertTrue(saved_video_path.startswith(f"{hotel_id}/"))
+        self.assertTrue(
+            (self.app_module.ROOM_PHOTO_DIRECTORY / saved_video_path).is_file()
+        )
+        registrations_page = controller.get("/commandcenter/registrations")
+        self.assertIn(b"Replace video", registrations_page.data)
+        self.assertIn(b"controller-advert-preview", registrations_page.data)
+
+    def test_controller_advert_resumable_upload_uses_csrf_and_selected_hotel(self):
+        hotel_id = "controller-advert-hotel"
+        client = self.app_module.app.test_client()
+        with client.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+            current_session["controller_csrf_token"] = "controller-video-token"
+
+        bucket = Mock()
+        bucket.create_signed_upload_url.return_value = {
+            "signed_url": "https://storage.example.test/signed-upload",
+            "token": "controller-video-signature",
+        }
+        supabase_admin = Mock()
+        supabase_admin.storage.from_.return_value = bucket
+        endpoint = (
+            f"/commandcenter/hotels/{hotel_id}/advert-video-upload"
+        )
+        with (
+            patch.object(self.app_module, "SUPABASE_ENABLED", True),
+            patch.object(
+                self.app_module, "SUPABASE_URL",
+                "https://rooms-project.supabase.co",
+            ),
+            patch.object(
+                self.app_module, "hotel_details", return_value={"id": hotel_id}
+            ),
+            patch.object(
+                self.app_module, "get_supabase_admin",
+                return_value=supabase_admin,
+            ),
+        ):
+            invalid_csrf = client.post(
+                endpoint,
+                json={
+                    "filename": "hotel-advert.mp4",
+                    "content_type": "video/mp4",
+                    "size": 2048,
+                    "csrf_token": "invalid",
+                },
+            )
+            self.assertEqual(invalid_csrf.status_code, 400)
+            bucket.create_signed_upload_url.assert_not_called()
+
+            upload_response = client.post(
+                endpoint,
+                json={
+                    "filename": "hotel-advert.mp4",
+                    "content_type": "video/mp4",
+                    "size": 2048,
+                    "csrf_token": "controller-video-token",
+                },
+            )
+        self.assertEqual(upload_response.status_code, 200)
+        self.assertTrue(upload_response.json["path"].startswith(f"{hotel_id}/"))
+        self.assertEqual(
+            upload_response.json["resumable_endpoint"],
+            "https://rooms-project.storage.supabase.co"
+            "/storage/v1/upload/resumable/sign",
+        )
+        self.assertEqual(
+            upload_response.json["token"], "controller-video-signature"
+        )
+        bucket.create_signed_upload_url.assert_called_once_with(
+            upload_response.json["path"]
+        )
+
     def test_controller_booking_history_uses_supabase_admin_and_remittances(self):
         reservations_query = Mock()
         remittances_query = Mock()

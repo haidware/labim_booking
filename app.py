@@ -395,7 +395,9 @@ def _verify_hotel_advert_video_object(admin, video_path):
         raise ValueError("The hotel advert video size could not be verified or exceeds 100 MB.")
 
 
-def save_hotel_advert_video(uploaded_video, uploaded_video_path="", video_duration=""):
+def save_hotel_advert_video(
+    uploaded_video, uploaded_video_path="", video_duration="", hotel_id=None
+):
     video = uploaded_video if uploaded_video and uploaded_video.filename else None
     uploaded_video_path = form_text(uploaded_video_path)
     if video and uploaded_video_path:
@@ -403,7 +405,7 @@ def save_hotel_advert_video(uploaded_video, uploaded_video_path="", video_durati
     if not video and not uploaded_video_path:
         raise ValueError("Choose an MP4 or MOV hotel advert video to upload.")
 
-    hotel_id = current_hotel_id()
+    hotel_id = current_hotel_id() if hotel_id is None else str(hotel_id)
     existing = hotel_details(hotel_id)
     if not existing:
         raise ValueError("Hotel profile not found.")
@@ -546,19 +548,22 @@ def hotel_photo_paths(hotel):
     return [path for path in paths if isinstance(path, str) and path][:MAX_HOTEL_PHOTOS]
 
 
-def command_center_hotels():
+def command_center_hotels(include_advert_video=False):
+    hotel_columns = [
+        "id", "hotel_number", "name", "slug", "city", "state",
+        "discount_percent", "discount_start_date", "discount_end_date",
+        "discount_cancelled_at", "pricing_mode",
+    ]
+    if include_advert_video:
+        hotel_columns.append("advert_video_path")
+    selected_columns = ", ".join(hotel_columns)
     if SUPABASE_ENABLED:
         hotels = get_supabase_admin().table("hotels").select(
-            "id, hotel_number, name, slug, city, state, discount_percent, "
-            "discount_start_date, discount_end_date, discount_cancelled_at, "
-            "pricing_mode"
+            selected_columns
         ).order("hotel_number").execute().data
     else:
         rows = get_db().execute(
-        """SELECT id, hotel_number, name, slug, city, state, discount_percent,
-        discount_start_date, discount_end_date, discount_cancelled_at,
-        pricing_mode
-        FROM hotels ORDER BY hotel_number"""
+        f"SELECT {selected_columns} FROM hotels ORDER BY hotel_number"
         ).fetchall()
         hotels = [dict(row) for row in rows]
     for hotel in hotels:
@@ -5206,6 +5211,8 @@ def require_workspace_login():
         "command_center_payments", "command_center_payment_reports", "issue_hotel_id",
         "command_center_apartments", "save_command_center_apartment",
         "create_shortlet_video_upload", "save_command_center_hotel_discount",
+        "create_command_center_hotel_advert_video_upload",
+        "save_command_center_hotel_advert_video",
         "save_command_center_hotel_flat_rates", "save_command_center_hotel_event",
         "cancel_command_center_hotel_discount",
         "mark_hotel_booking_remitted_route",
@@ -6267,18 +6274,25 @@ def public_booking_receipt_pdf():
     )
 
 
-def command_center_hotels_for_display():
+def command_center_hotels_for_display(include_advert_video=False):
     hotels = []
-    for hotel in command_center_hotels():
+    for hotel in command_center_hotels(
+        include_advert_video=include_advert_video
+    ):
         hotel["flat_rate_by_type"] = {
             rate["room_type"]: int(rate["nightly_rate"])
             for rate in hotel["flat_rates"]
         }
-        hotels.append({
+        displayed_hotel = {
             **hotel,
             "hotel_code": f"HOTEL-{int(hotel['hotel_number']):04d}",
             "discount_status": command_center_discount_status(hotel),
-        })
+        }
+        if include_advert_video:
+            displayed_hotel["advert_video_url"] = online_room_video_url(
+                hotel.get("advert_video_path", "")
+            )
+        hotels.append(displayed_hotel)
     return hotels
 
 
@@ -6338,7 +6352,9 @@ def render_command_center_page(page):
     document_title, heading, description = page_details[page]
     page_context = {}
     if page in {"registrations", "pricing"}:
-        page_context["hotels"] = command_center_hotels_for_display()
+        page_context["hotels"] = command_center_hotels_for_display(
+            include_advert_video=page == "registrations"
+        )
     elif page == "events":
         page_context["hotels"] = command_center_events_for_display()
         page_context["today"] = date.today().isoformat()
@@ -6502,6 +6518,7 @@ def render_command_center_page(page):
         controller_csrf_token=session.setdefault(
             "controller_csrf_token", secrets.token_urlsafe(32)
         ),
+        supabase_enabled=SUPABASE_ENABLED,
         **page_context,
     )
 
@@ -7239,9 +7256,14 @@ def manage_hotel_photos():
 
 @app.post("/hotel/profile/advert-video-upload")
 def create_hotel_advert_video_upload():
+    return _create_hotel_advert_video_upload_response(
+        current_hotel_id(), request.get_json(silent=True)
+    )
+
+
+def _create_hotel_advert_video_upload_response(hotel_id, payload):
     if not SUPABASE_ENABLED:
         return jsonify({"error": "Direct video uploads require Supabase storage."}), 503
-    payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Send the video details as JSON."}), 400
     filename = secure_filename(form_text(payload.get("filename")))
@@ -7260,7 +7282,6 @@ def create_hotel_advert_video_upload():
     if size <= 0 or size > MAX_ROOM_VIDEO_BYTES:
         return jsonify({"error": "The hotel advert video must be between 1 byte and 100 MB."}), 400
 
-    hotel_id = current_hotel_id()
     if not hotel_details(hotel_id):
         return jsonify({"error": "Hotel profile not found."}), 404
     path = f"{hotel_id}/{uuid4().hex}{extension}"
@@ -7294,6 +7315,19 @@ def create_hotel_advert_video_upload():
     })
 
 
+@app.post("/commandcenter/hotels/<hotel_id>/advert-video-upload")
+def create_command_center_hotel_advert_video_upload(hotel_id):
+    payload = request.get_json(silent=True)
+    csrf_token = session.get("controller_csrf_token", "")
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Send the video details as JSON."}), 400
+    if not csrf_token or not hmac.compare_digest(
+        csrf_token, form_text(payload.get("csrf_token"))
+    ):
+        return jsonify({"error": "This form expired. Refresh the page and try again."}), 400
+    return _create_hotel_advert_video_upload_response(hotel_id, payload)
+
+
 @app.post("/hotel/profile/advert-video")
 def manage_hotel_advert_video():
     try:
@@ -7314,6 +7348,34 @@ def manage_hotel_advert_video():
     return redirect(url_for(
         "reference_workspace", role="manager", page="online-settings"
     ))
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/advert-video")
+def save_command_center_hotel_advert_video(hotel_id):
+    csrf_token = session.get("controller_csrf_token", "")
+    if not csrf_token or not hmac.compare_digest(
+        csrf_token, request.form.get("csrf_token", "")
+    ):
+        flash("This form expired. Refresh the page and try again.", "error")
+        return redirect(url_for("command_center_registrations"))
+    if not hotel_details(hotel_id):
+        abort(404)
+    try:
+        save_hotel_advert_video(
+            request.files.get("video"),
+            request.form.get("video_path", ""),
+            request.form.get("video_duration", ""),
+            hotel_id=hotel_id,
+        )
+        flash("Hotel advert video saved.", "success")
+    except ValueError as error:
+        flash(str(error), "error")
+    except Exception:
+        app.logger.exception(
+            "Could not save the hotel advert video for hotel %s", hotel_id
+        )
+        flash("Could not save the hotel advert video. Please try again.", "error")
+    return redirect(url_for("command_center_registrations"))
 
 
 @app.post("/rooms/<room_number>/online/video-upload")

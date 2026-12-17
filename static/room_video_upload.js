@@ -296,6 +296,7 @@ document.querySelectorAll(
       videoPathInput.value = uploadDetails.path;
       durationInput.value = duration.toString();
       videoInput.value = "";
+      videoInput.required = false;
       form.dataset.videoPrepared = "true";
       status.textContent = `Video uploaded. Saving ${uploadLabel.toLowerCase()} media...`;
       form.dataset.uploading = "false";

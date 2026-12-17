@@ -31,16 +31,43 @@
   </div>
   {% if hotels %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Hotel ID</th><th>Hotel</th><th>City</th><th>State</th></tr></thead>
+    <thead><tr><th>Hotel ID</th><th>Hotel</th><th>City</th><th>State</th><th>Advert video</th></tr></thead>
     <tbody>{% for hotel in hotels %}
     <tr>
       <td>{{ hotel.hotel_code }}</td>
       <td><a href="{{ url_for('command_center_payments', hotel_id=hotel.id) }}">{{ hotel.name }}</a></td>
       <td>{{ hotel.city or '—' }}</td>
       <td>{{ hotel.state or '—' }}</td>
+      <td><button class="secondary-button" type="button" data-open-dialog="hotel-advert-{{ hotel.id }}">{{ 'Replace video' if hotel.advert_video_url else 'Add video' }}</button></td>
     </tr>
     {% endfor %}</tbody>
   </table></div>
+  {% for hotel in hotels %}
+  <dialog class="controller-advert-dialog" id="hotel-advert-{{ hotel.id }}" aria-labelledby="hotel-advert-title-{{ hotel.id }}">
+    <button class="controller-advert-dialog-close" type="button" data-close-dialog aria-label="Close hotel advert upload">×</button>
+    <h2 id="hotel-advert-title-{{ hotel.id }}">Hotel advert video</h2>
+    <p class="controller-advert-hotel-name">{{ hotel.hotel_code }} · {{ hotel.name }}</p>
+    {% if hotel.advert_video_url %}
+    <video class="controller-advert-preview" controls playsinline preload="metadata" src="{{ hotel.advert_video_url }}">Your browser does not support MP4 or MOV video.</video>
+    {% else %}
+    <p>No advert video has been uploaded for this hotel yet.</p>
+    {% endif %}
+    <form class="controller-advert-form" method="post" enctype="multipart/form-data" action="{{ url_for('save_command_center_hotel_advert_video', hotel_id=hotel.id) }}" data-room-video-upload data-upload-url="{{ url_for('create_command_center_hotel_advert_video_upload', hotel_id=hotel.id) if supabase_enabled else '' }}" data-video-label="Hotel advert" data-csrf-token="{{ controller_csrf_token }}">
+      <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+      <label>Choose an MP4 or MOV advert video (up to 3 minutes and 100 MB)
+        <input type="file" name="video" accept=".mp4,.mov,video/mp4,video/quicktime" required>
+      </label>
+      <input type="hidden" name="video_path">
+      <input type="hidden" name="video_duration">
+      <progress max="100" value="0" hidden></progress>
+      <p class="room-video-upload-status" role="status" aria-live="polite"></p>
+      <div class="controller-advert-actions">
+        <button class="secondary-button" type="button" data-close-dialog>Cancel</button>
+        <button class="primary-button" type="submit">{{ 'Replace advert video' if hotel.advert_video_url else 'Upload advert video' }}</button>
+      </div>
+    </form>
+  </dialog>
+  {% endfor %}
   {% else %}
   <p class="empty-state">No hotels have been registered yet.</p>
   {% endif %}
