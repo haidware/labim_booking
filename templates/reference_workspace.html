@@ -59,21 +59,24 @@
       <h1>Online Booking Setup</h1><p>Maintain guest-facing room photos and descriptions, configure transfer and Reception contact details. Reception controls which rooms are available to guests.</p>
       <section class="data-panel"><div class="panel-heading"><strong>Guest booking link for {{ hotel_name }}</strong><small>Guests can also browse and select your hotel from the platform booking page.</small></div><p><a href="{{ url_for('home', hotel=hotel_slug) }}" target="_blank" rel="noopener noreferrer">{{ request.url_root }}?hotel={{ hotel_slug }}</a></p></section>
       <section class="data-panel">
-        <div class="panel-heading"><strong>Hotel profile for guests</strong><small>This description and photo gallery appear on the hotel card before guests open its available rooms.</small></div>
+        <div class="panel-heading"><strong>Hotel profile for guests</strong><small>This description and advert video appear on your hotel card before guests open its available rooms. Hotel gallery photos are no longer displayed.</small></div>
         <form class="online-settings-form" method="post">
           <input type="hidden" name="action" value="hotel_profile">
           <label>Hotel description<textarea name="description" rows="4" maxlength="1200" placeholder="Describe the hotel, facilities, and what guests can expect.">{{ hotel_profile.get('description', '') }}</textarea></label>
           <button class="secondary-button" type="submit">Save hotel description</button>
         </form>
-        {% set hotel_photo_count = hotel_profile.photo_urls|length %}
-        {% if hotel_profile.photo_urls %}<div class="online-room-photo-gallery hotel-photo-gallery">{% for photo_url in hotel_profile.photo_urls %}<img src="{{ photo_url }}" alt="{{ hotel_name }} photo {{ loop.index }}">{% endfor %}</div>{% else %}<p>No hotel photos uploaded.</p>{% endif %}
-        <form class="online-photo-upload" method="post" enctype="multipart/form-data" action="{{ url_for('manage_hotel_photos') }}">
-          {% if hotel_photo_count < 5 %}
-          <label>Add hotel photos ({{ hotel_photo_count }} of 5 uploaded; add up to {{ 5 - hotel_photo_count }} more. JPG, PNG, or WebP, max 5 MB each. Existing photos are kept.)<input type="file" name="photos" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required></label>
-          <button class="secondary-button" type="submit">Add hotel photos</button>
-          {% else %}
-          <p>Your hotel gallery has reached the 5-photo limit.</p>
-          {% endif %}
+        {% if hotel_profile.advert_video_url %}
+        <video class="hotel-advert-video-preview" controls playsinline preload="metadata" src="{{ hotel_profile.advert_video_url }}">Your browser does not support MP4 or MOV video.</video>
+        {% else %}
+        <p>No hotel advert video has been uploaded yet.</p>
+        {% endif %}
+        <form class="online-photo-upload hotel-advert-video-upload" method="post" enctype="multipart/form-data" action="{{ url_for('manage_hotel_advert_video') }}" data-room-video-upload data-upload-url="{{ url_for('create_hotel_advert_video_upload') if supabase_enabled else '' }}" data-video-label="Hotel advert">
+          <label>Hotel advert video (one MP4 or MOV, up to 3 minutes and 100 MB. Uploading replaces the current video.)<input type="file" name="video" accept=".mp4,.mov,video/mp4,video/quicktime" required></label>
+          <input type="hidden" name="video_path">
+          <input type="hidden" name="video_duration">
+          <progress max="100" value="0" hidden></progress>
+          <p class="room-video-upload-status" role="status" aria-live="polite"></p>
+          <button class="secondary-button" type="submit">Post hotel advert video</button>
         </form>
       </section>
       <section class="data-panel">

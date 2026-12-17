@@ -184,6 +184,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
       'https://example.com/hotel-front.jpg',
       'https://example.com/hotel-lobby.jpg',
     ],
+    videoUrl: 'https://example.com/hotel-advert.mp4',
   );
 
   static const room = HotelRoom(
@@ -320,6 +321,32 @@ class _PremiumBookingFlowApi extends _BookingFlowApi {
   @override
   Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async =>
       [_BookingFlowApi.premiumEvent];
+}
+
+class _NoPartnerFeeBookingFlowApi extends _BookingFlowApi {
+  @override
+  Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async =>
+      [
+        const HotelEvent(
+          id: 'event-1',
+          title: 'Test Festival',
+          description: 'Live music and local food.',
+          imageUrl: 'https://example.com/festival.jpg',
+          readMoreUrl: 'https://example.com/festival',
+          startDate: '2099-06-10',
+          endDate: '2099-06-10',
+          premiumPackages: [
+            EventPremiumPackage(
+              id: 'package-1',
+              name: 'Festival Premium',
+              description: 'Includes festival entry.',
+              ticketFee: 7000,
+              partnerFee: 0,
+              additionalCharges: [],
+            ),
+          ],
+        ),
+      ];
 }
 
 class _AvailabilityConflictBookingApi extends _BookingFlowApi {
@@ -637,17 +664,53 @@ void main() {
     expect(api.lastLoadedCheckOut, '2099-06-11');
     expect(find.text('Premium package: Festival Premium'), findsOneWidget);
     expect(find.textContaining('One event ticket: ₦7,000'), findsOneWidget);
+    expect(find.textContaining('Partner fee: ₦12,000'), findsOneWidget);
     await tester.ensureVisible(find.text('Select this room'));
     await tester.tap(find.text('Select this room'));
     await tester.pumpAndSettle();
 
     expect(find.text('Guest details'), findsOneWidget);
     expect(find.text('Premium package: Festival Premium'), findsNWidgets(2));
+    expect(find.textContaining('Guaranteed partner fee'), findsOneWidget);
     expect(find.textContaining('Festival shuttle'), findsNWidgets(2));
     expect(find.textContaining('Estimated Paystack total'), findsOneWidget);
   });
 
-  test('hotel JSON includes its description and photo gallery', () {
+  testWidgets('hides partner fee when package has no selected partner', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _NoPartnerFeeBookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          initialUri: Uri.parse(
+            'https://naijarooms.com/?hotel=labim-hotel&event=event-1&package=package-1',
+          ),
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Partner fee:'), findsNothing);
+    await tester.ensureVisible(find.text('Select this room'));
+    await tester.tap(find.text('Select this room'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Guest details'), findsOneWidget);
+    expect(find.textContaining('Guaranteed partner fee'), findsNothing);
+  });
+
+  test('hotel JSON includes its description and advert video', () {
     final hotel = Hotel.fromJson({
       'id': '1',
       'slug': 'test-hotel',
@@ -659,22 +722,18 @@ void main() {
       'lowest_rate': 30000,
       'lowest_original_rate': 50000,
       'discount_percent': 5,
-      'cover_photo_url': 'https://example.com/hotel-front.jpg',
+      'cover_photo_url': null,
       'description': 'A quiet city hotel.',
-      'photo_urls': [
-        'https://example.com/hotel-front.jpg',
-        'https://example.com/hotel-lobby.jpg',
-      ],
+      'photo_urls': [],
+      'video_url': 'https://example.com/hotel-advert.mp4',
     });
 
     expect(hotel.availableRoomCount, 20);
     expect(hotel.description, 'A quiet city hotel.');
     expect(hotel.lowestOriginalRate, 50000);
     expect(hotel.discountPercent, 5);
-    expect(hotel.photoUrls, [
-      'https://example.com/hotel-front.jpg',
-      'https://example.com/hotel-lobby.jpg',
-    ]);
+    expect(hotel.photoUrls, isEmpty);
+    expect(hotel.videoUrl, 'https://example.com/hotel-advert.mp4');
   });
 
   test('room JSON includes the optional video in its media gallery', () {
@@ -1317,10 +1376,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('Share hotel'));
     await tester.pumpAndSettle();
-    final shareButton = tester.getRect(find.byTooltip('Share hotel'));
-    final imageCount = tester.getRect(find.text('1 / 2').first);
-    expect(shareButton.left, lessThan(imageCount.left));
-    expect(shareButton.right, lessThan(imageCount.left));
     await tester.tap(find.byTooltip('Share hotel'));
     await tester.pumpAndSettle();
 
@@ -1367,7 +1422,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('guest hotel profile shows a swipeable hotel photo gallery', (
+  testWidgets('guest hotel profile shows the advert video instead of photos', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -1397,11 +1452,8 @@ void main() {
       find.text('Find your room at Labim Hotel and Suite'),
       findsOneWidget,
     );
-    expect(find.text('1 / 2'), findsOneWidget);
-    final gallery = find.byType(PageView).first;
-    await tester.drag(gallery, const Offset(-260, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('2 / 2'), findsOneWidget);
+    expect(find.text('Watch hotel advert'), findsOneWidget);
+    expect(find.text('1 / 2'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -1778,11 +1830,8 @@ void main() {
       expect(installPromptDismissed, isTrue);
       await tester.ensureVisible(find.text('View rooms'));
       expect(find.text('A quiet city hotel with breakfast.'), findsOneWidget);
-      expect(find.text('1 / 2'), findsOneWidget);
-      await tester.ensureVisible(find.text('1 / 2'));
-      await tester.drag(find.byType(PageView).last, const Offset(-250, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.text('Watch hotel advert'), findsOneWidget);
+      expect(find.text('1 / 2'), findsNothing);
       await tester.tap(find.text('View rooms'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

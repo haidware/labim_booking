@@ -1026,7 +1026,7 @@ class MultiHotelFlowTests(unittest.TestCase):
         )
         self.assertEqual(photo_upload.status_code, 302)
         profile_page = manager.get("/workspace/manager/online-settings")
-        self.assertIn(b"Flutter API Hotel photo 1", profile_page.data)
+        self.assertNotIn(b"Flutter API Hotel photo 1", profile_page.data)
         photo_upload = manager.post(
             "/hotel/profile/photos",
             data={
@@ -1040,10 +1040,9 @@ class MultiHotelFlowTests(unittest.TestCase):
         )
         self.assertEqual(photo_upload.status_code, 302)
         profile_page = manager.get("/workspace/manager/online-settings")
-        self.assertIn(b"Existing photos are kept", profile_page.data)
-        self.assertIn(b"Flutter API Hotel photo 1", profile_page.data)
-        self.assertIn(b"Flutter API Hotel photo 2", profile_page.data)
-        self.assertIn(b"hotel-photo-gallery", profile_page.data)
+        self.assertNotIn(b"hotel-photo-gallery", profile_page.data)
+        self.assertIn(b"Post hotel advert video", profile_page.data)
+        self.assertIn(b'name="video"', profile_page.data)
         with self.app_module.app.app_context():
             saved_photos = self.app_module.hotel_photo_paths(
                 self.app_module.hotel_details(hotel_id)
@@ -1070,6 +1069,55 @@ class MultiHotelFlowTests(unittest.TestCase):
                 ),
                 saved_photos,
             )
+        with patch.object(
+            self.app_module, "_video_container_duration_seconds", return_value=45
+        ):
+            video_upload = manager.post(
+                "/hotel/profile/advert-video",
+                data={
+                    "video": (
+                        BytesIO(b"valid hotel advert video content"),
+                        "hotel-advert.mp4",
+                        "video/mp4",
+                    ),
+                },
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(video_upload.status_code, 302)
+        profile_page = manager.get("/workspace/manager/online-settings")
+        self.assertIn(b"hotel-advert-video-preview", profile_page.data)
+        self.assertNotIn(b"Flutter API Hotel photo 1", profile_page.data)
+        with self.app_module.app.app_context():
+            saved_video_path = self.app_module.hotel_details(hotel_id)[
+                "advert_video_path"
+            ]
+        self.assertTrue(saved_video_path.startswith(f"{hotel_id}/"))
+        self.assertTrue(
+            (self.app_module.ROOM_PHOTO_DIRECTORY / saved_video_path).is_file()
+        )
+        with patch.object(
+            self.app_module, "_video_container_duration_seconds", return_value=60
+        ):
+            replacement_video = manager.post(
+                "/hotel/profile/advert-video",
+                data={
+                    "video": (
+                        BytesIO(b"replacement hotel advert video content"),
+                        "hotel-advert-replacement.mov",
+                        "video/quicktime",
+                    ),
+                },
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(replacement_video.status_code, 302)
+        self.assertFalse(
+            (self.app_module.ROOM_PHOTO_DIRECTORY / saved_video_path).exists()
+        )
+        with self.app_module.app.app_context():
+            saved_video_path = self.app_module.hotel_details(hotel_id)[
+                "advert_video_path"
+            ]
+        self.assertTrue(saved_video_path.endswith(".mov"))
         unavailable_manager = self.app_module.app.test_client()
         unavailable_hotel_id = self.register_hotel(
             unavailable_manager, "Flutter No Vacancy Hotel",
@@ -1169,6 +1217,8 @@ class MultiHotelFlowTests(unittest.TestCase):
         })
         self.assertEqual(hotel_directory.status_code, 200)
         self.assertIn(b"Flutter API Hotel", hotel_directory.data)
+        self.assertIn(f"/room-videos/{hotel_id}/".encode(), hotel_directory.data)
+        self.assertNotIn(b"hotel-photo-gallery", hotel_directory.data)
         self.assertNotIn(b"Flutter No Vacancy Hotel", hotel_directory.data)
         hotels_response = guest.get("/api/public/hotels", query_string={
             "check_in": check_in,
@@ -1186,11 +1236,11 @@ class MultiHotelFlowTests(unittest.TestCase):
         hotel_result = hotels[0]
         self.assertTrue(hotel_result["slug"].startswith("flutter-api-hotel"))
         self.assertEqual(hotel_result["description"], hotel_description)
-        self.assertEqual(len(hotel_result["photo_urls"]), 2)
-        self.assertIn(hotel_id, hotel_result["photo_urls"][0])
+        self.assertEqual(hotel_result["photo_urls"], [])
         self.assertNotIn("photo_paths", hotel_result)
         self.assertEqual(hotel_result["available_room_count"], 3)
-        self.assertIn(hotel_id, hotel_result["cover_photo_url"])
+        self.assertIsNone(hotel_result["cover_photo_url"])
+        self.assertIn(f"/room-videos/{hotel_id}/", hotel_result["video_url"])
 
         rooms_response = guest.get(
             f"/api/public/hotels/{hotel_result['slug']}/rooms",

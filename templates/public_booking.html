@@ -33,6 +33,7 @@
     <section class="public-hotel-grid" aria-label="Available hotels">
       {% for hotel in hotels %}
       <a class="public-hotel-card" href="{{ url_for('public_booking', hotel=hotel.slug, check_in=check_in, check_out=check_out, price_range=selected_price_range) }}">
+        {% if hotel.video_url %}<video class="public-hotel-advert-video" controls playsinline preload="metadata" src="{{ hotel.video_url }}">Your browser does not support hotel advert video.</video>{% endif %}
         <span class="public-hotel-card-name">{{ hotel.name }}</span>
         <span class="public-hotel-location">{{ hotel.address }}{% if hotel.address and (hotel.city or hotel.state) %} · {% endif %}{{ hotel.city }}{% if hotel.city and hotel.state %}, {% endif %}{{ hotel.state }}</span>
         {% if hotel.matching_room_count %}<span>{{ hotel.matching_room_count }} available room{{ '' if hotel.matching_room_count == 1 else 's' }} from ₦{{ '{:,.0f}'.format(hotel.lowest_matching_rate) }} per night</span>{% endif %}
@@ -45,6 +46,7 @@
     {% endif %}
     {% else %}
     <p class="selected-hotel-name">Booking at <strong>{{ selected_hotel.name }}</strong> · <a href="{{ url_for('public_booking') }}">Choose a different hotel</a></p>
+    {% if selected_hotel.video_url %}<video class="public-hotel-detail-advert-video" controls playsinline preload="metadata" src="{{ selected_hotel.video_url }}">Your browser does not support hotel advert video.</video>{% endif %}
     <form class="public-date-search" method="get" action="{{ url_for('public_booking') }}">
       <input type="hidden" name="hotel" value="{{ selected_hotel.slug }}">
       <label>Arrival<input name="check_in" type="date" min="{{ today }}" value="{{ check_in }}" required></label>

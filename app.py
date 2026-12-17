@@ -222,12 +222,13 @@ def hotel_details(hotel_id=None):
     hotel_id = hotel_id or current_hotel_id()
     if SUPABASE_ENABLED:
         result = get_supabase_admin().table("hotels").select(
-            "id, hotel_number, name, slug, address, city, state, description, photo_paths"
+            "id, hotel_number, name, slug, address, city, state, "
+            "description, photo_paths, advert_video_path"
         ).eq("id", hotel_id).limit(1).execute().data
         return result[0] if result else None
     row = get_db().execute(
         """SELECT id, hotel_number, name, slug, address, city, state,
-        description, photo_paths
+        description, photo_paths, advert_video_path
         FROM hotels WHERE id = ?""",
         (hotel_id,),
     ).fetchone()
@@ -334,6 +335,168 @@ def save_hotel_photos(uploaded_files):
             if destination.is_file():
                 destination.unlink()
         raise
+
+
+def _validate_hotel_advert_video(video):
+    extension = Path(secure_filename(video.filename)).suffix.lower()
+    video_types = {
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+    }
+    content_type = video_types.get(extension)
+    if content_type is None or video.mimetype != content_type:
+        raise ValueError("Use an MP4 or MOV hotel advert video.")
+    content = video.stream.read(MAX_ROOM_VIDEO_BYTES + 1)
+    if not content or len(content) > MAX_ROOM_VIDEO_BYTES:
+        raise ValueError("The hotel advert video must be between 1 byte and 100 MB.")
+    duration = _video_container_duration_seconds(content)
+    if duration is None or duration <= 0:
+        raise ValueError("The uploaded file is not a supported MP4 or MOV video.")
+    if duration > MAX_ROOM_VIDEO_SECONDS:
+        raise ValueError("The hotel advert video must be 3 minutes or shorter.")
+    return content, content_type, extension
+
+
+def _verify_hotel_advert_video_object(admin, video_path):
+    video_info = admin.storage.from_(ROOM_PHOTO_BUCKET).info(video_path)
+    video_metadata = video_info.get("metadata") or {}
+    expected_content_type = (
+        "video/quicktime" if video_path.endswith(".mov") else "video/mp4"
+    )
+    stored_content_types = [
+        value for value in (
+            video_metadata.get("mimetype"),
+            video_metadata.get("contentType"),
+            video_metadata.get("content_type"),
+            video_info.get("mimetype"),
+            video_info.get("contentType"),
+            video_info.get("content_type"),
+        )
+        if isinstance(value, str) and value.strip()
+    ]
+    video_content_type = next((
+        value for value in stored_content_types
+        if value.split(";", 1)[0].strip().lower() != "application/octet-stream"
+    ), stored_content_types[0] if stored_content_types else "")
+    video_content_type = video_content_type.split(";", 1)[0].strip().lower()
+    if video_content_type not in ("", "application/octet-stream", expected_content_type):
+        raise ValueError("The uploaded hotel advert video has an invalid file type.")
+    try:
+        video_size = int(video_metadata.get(
+            "size",
+            video_metadata.get(
+                "contentLength",
+                video_info.get("size", video_info.get("contentLength", 0)),
+            ),
+        ))
+    except (TypeError, ValueError):
+        video_size = 0
+    if video_size <= 0 or video_size > MAX_ROOM_VIDEO_BYTES:
+        raise ValueError("The hotel advert video size could not be verified or exceeds 100 MB.")
+
+
+def save_hotel_advert_video(uploaded_video, uploaded_video_path="", video_duration=""):
+    video = uploaded_video if uploaded_video and uploaded_video.filename else None
+    uploaded_video_path = form_text(uploaded_video_path)
+    if video and uploaded_video_path:
+        raise ValueError("Upload the hotel advert video only once.")
+    if not video and not uploaded_video_path:
+        raise ValueError("Choose an MP4 or MOV hotel advert video to upload.")
+
+    hotel_id = current_hotel_id()
+    existing = hotel_details(hotel_id)
+    if not existing:
+        raise ValueError("Hotel profile not found.")
+    old_video_path = form_text(existing.get("advert_video_path"))
+    validated_video = _validate_hotel_advert_video(video) if video else None
+    new_video_path = uploaded_video_path
+    if uploaded_video_path:
+        if not SUPABASE_ENABLED:
+            raise ValueError("Direct video uploads require Supabase storage.")
+        expected_path = re.fullmatch(
+            rf"{re.escape(hotel_id)}/[a-f0-9]{{32}}\.(mp4|mov)",
+            uploaded_video_path,
+        )
+        try:
+            reported_duration = float(video_duration)
+        except (TypeError, ValueError) as error:
+            raise ValueError("The hotel advert video duration could not be verified.") from error
+        if (
+            not expected_path
+            or not math.isfinite(reported_duration)
+            or reported_duration <= 0
+            or reported_duration > MAX_ROOM_VIDEO_SECONDS
+        ):
+            raise ValueError("The hotel advert video must be 3 minutes or shorter.")
+
+    uploaded_new_video = False
+    try:
+        if validated_video:
+            content, content_type, extension = validated_video
+            new_video_path = f"{hotel_id}/{uuid4().hex}{extension}"
+            if SUPABASE_ENABLED:
+                get_supabase_admin().storage.from_(ROOM_PHOTO_BUCKET).upload(
+                    new_video_path,
+                    content,
+                    {"content-type": content_type, "upsert": "true"},
+                )
+            else:
+                destination = ROOM_PHOTO_DIRECTORY / new_video_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(content)
+            uploaded_new_video = True
+        if SUPABASE_ENABLED:
+            admin = get_supabase_admin()
+            if uploaded_video_path:
+                _verify_hotel_advert_video_object(admin, new_video_path)
+            result = admin.table("hotels").update({
+                "advert_video_path": new_video_path,
+            }).eq("id", hotel_id).execute()
+            if not result.data:
+                raise ValueError("Hotel profile not found.")
+        else:
+            result = get_db().execute(
+                "UPDATE hotels SET advert_video_path = ? WHERE id = ?",
+                (new_video_path, hotel_id),
+            )
+            if result.rowcount != 1:
+                raise ValueError("Hotel profile not found.")
+            get_db().commit()
+    except Exception:
+        if not SUPABASE_ENABLED:
+            get_db().rollback()
+        if new_video_path and (uploaded_new_video or uploaded_video_path):
+            try:
+                if SUPABASE_ENABLED:
+                    get_supabase_admin().storage.from_(ROOM_PHOTO_BUCKET).remove(
+                        [new_video_path]
+                    )
+                else:
+                    destination = ROOM_PHOTO_DIRECTORY / new_video_path
+                    if destination.is_file():
+                        destination.unlink()
+            except Exception:
+                app.logger.exception(
+                    "Could not clean up hotel advert video for hotel %s",
+                    hotel_id,
+                )
+        raise
+
+    if old_video_path and old_video_path != new_video_path:
+        try:
+            if SUPABASE_ENABLED:
+                get_supabase_admin().storage.from_(ROOM_PHOTO_BUCKET).remove(
+                    [old_video_path]
+                )
+            else:
+                old_file = ROOM_PHOTO_DIRECTORY / old_video_path
+                if old_file.is_file():
+                    old_file.unlink()
+        except Exception:
+            app.logger.exception(
+                "Could not remove the replaced hotel advert video for hotel %s",
+                hotel_id,
+            )
 
 
 def save_hotel_event_image(hotel_id, uploaded_file):
@@ -1226,29 +1389,21 @@ def parse_hotel_registration_id(value):
 def public_hotels():
     if SUPABASE_ENABLED:
         hotels = get_supabase_admin().table("hotels").select(
-            "id, name, slug, address, city, state, description, photo_paths"
+            "id, name, slug, address, city, state, description, "
+            "advert_video_path"
         ).eq("is_active", True).order("name").execute().data
     else:
         hotels = [
             dict(row) for row in get_db().execute(
                 """SELECT id, name, slug, address, city, state,
-                description, photo_paths FROM hotels
+                description, advert_video_path FROM hotels
                 WHERE is_active = 1 ORDER BY name"""
             ).fetchall()
         ]
     for hotel in hotels:
-        paths = hotel.get("photo_paths") or []
-        if isinstance(paths, str):
-            try:
-                paths = json.loads(paths)
-            except json.JSONDecodeError:
-                paths = []
-        if not isinstance(paths, list):
-            paths = []
-        hotel["photo_urls"] = [
-            online_photo_url(path) for path in paths[:MAX_HOTEL_PHOTOS] if path
-        ]
-        hotel.pop("photo_paths", None)
+        video_path = form_text(hotel.pop("advert_video_path", ""))
+        hotel["video_url"] = online_room_video_url(video_path) if video_path else ""
+        hotel["photo_urls"] = []
     state_filter = form_text(request.args.get("state", ""))
     city_filter = form_text(request.args.get("city", "")).casefold()
     if state_filter in NIGERIAN_STATES:
@@ -2216,6 +2371,7 @@ def init_db():
             state TEXT NOT NULL DEFAULT '',
             description TEXT NOT NULL DEFAULT '',
             photo_paths TEXT NOT NULL DEFAULT '[]',
+            advert_video_path TEXT NOT NULL DEFAULT '',
             discount_percent INTEGER NOT NULL DEFAULT 0,
             discount_start_date TEXT,
             discount_end_date TEXT,
@@ -2458,6 +2614,10 @@ def init_db():
     if "photo_paths" not in hotel_columns:
         db.execute(
             "ALTER TABLE hotels ADD COLUMN photo_paths TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "advert_video_path" not in hotel_columns:
+        db.execute(
+            "ALTER TABLE hotels ADD COLUMN advert_video_path TEXT NOT NULL DEFAULT ''"
         )
     if "discount_percent" not in hotel_columns:
         db.execute(
@@ -3214,8 +3374,10 @@ def send_reception_booking_email(recipient, hotel_name, reference, guest_name,
             event_details += (
                 f"\nRoom subtotal: NGN {booking_context.get('room_subtotal', 0):,.0f}"
                 f"\nTicket fee: NGN {booking_context.get('ticket_fee', 0):,.0f}"
-                f"\nPartner fee: NGN {booking_context.get('partner_fee', 0):,.0f}"
             )
+            partner_fee = int(booking_context.get("partner_fee", 0) or 0)
+            if partner_fee > 0:
+                event_details += f"\nPartner fee: NGN {partner_fee:,.0f}"
             for charge in booking_context.get("additional_charges", []):
                 event_details += (
                     f"\n{charge['name']}: NGN {int(charge['amount']):,.0f}"
@@ -5061,7 +5223,8 @@ def require_workspace_login():
         required_role = "reception"
     elif endpoint in {
         "manage_room", "manage_online_room", "create_room_video_upload",
-        "manage_hotel_photos",
+        "manage_hotel_photos", "manage_hotel_advert_video",
+        "create_hotel_advert_video_upload",
     }:
         required_role = "manager"
     elif endpoint in {
@@ -5223,18 +5386,11 @@ def public_booking_api_hotels():
                 "lowest_rate": None,
                 "lowest_original_rate": None,
                 "discount_percent": 0,
-                "cover_photo_url": (
-                    public_api_photo_url(hotel["photo_urls"][0])
-                    if hotel.get("photo_urls")
-                    else None
-                ),
-                "photo_urls": [
-                    public_api_photo_url(photo_url)
-                    for photo_url in hotel.get("photo_urls", [])
-                ],
+                "cover_photo_url": None,
+                "photo_urls": [],
+                "video_url": public_api_photo_url(hotel.get("video_url", "")),
             })
             continue
-        preview_room = matching_rooms[0] if matching_rooms else None
         lowest_room = min(matching_rooms, key=lambda room: room["rate"])
         hotel_results.append({
             **hotel,
@@ -5242,17 +5398,9 @@ def public_booking_api_hotels():
             "lowest_rate": lowest_room["rate"],
             "lowest_original_rate": lowest_room["original_rate"],
             "discount_percent": lowest_room["discount_percent"],
-            "cover_photo_url": (
-                public_api_photo_url(hotel["photo_urls"][0])
-                if hotel.get("photo_urls")
-                else public_api_photo_url(preview_room["photo_urls"][0])
-                if preview_room and preview_room.get("photo_urls")
-                else None
-            ),
-            "photo_urls": [
-                public_api_photo_url(photo_url)
-                for photo_url in hotel.get("photo_urls", [])
-            ],
+            "cover_photo_url": None,
+            "photo_urls": [],
+            "video_url": public_api_photo_url(hotel.get("video_url", "")),
         })
     return jsonify({"hotels": hotel_results})
 
@@ -7089,6 +7237,85 @@ def manage_hotel_photos():
     ))
 
 
+@app.post("/hotel/profile/advert-video-upload")
+def create_hotel_advert_video_upload():
+    if not SUPABASE_ENABLED:
+        return jsonify({"error": "Direct video uploads require Supabase storage."}), 503
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Send the video details as JSON."}), 400
+    filename = secure_filename(form_text(payload.get("filename")))
+    extension = Path(filename).suffix.lower()
+    video_types = {
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+    }
+    content_type = video_types.get(extension)
+    try:
+        size = int(payload.get("size", 0))
+    except (TypeError, ValueError):
+        size = 0
+    if not filename or not content_type or payload.get("content_type") != content_type:
+        return jsonify({"error": "Choose a valid MP4 or MOV hotel advert video."}), 400
+    if size <= 0 or size > MAX_ROOM_VIDEO_BYTES:
+        return jsonify({"error": "The hotel advert video must be between 1 byte and 100 MB."}), 400
+
+    hotel_id = current_hotel_id()
+    if not hotel_details(hotel_id):
+        return jsonify({"error": "Hotel profile not found."}), 404
+    path = f"{hotel_id}/{uuid4().hex}{extension}"
+    try:
+        signed_upload = get_supabase_admin().storage.from_(
+            ROOM_PHOTO_BUCKET
+        ).create_signed_upload_url(path)
+    except Exception:
+        app.logger.exception(
+            "Could not create a signed hotel advert video upload for hotel %s",
+            hotel_id,
+        )
+        return jsonify({
+            "error": "Could not prepare the video upload. Please retry."
+        }), 502
+    storage_host = urlparse(SUPABASE_URL).hostname or ""
+    if storage_host.endswith(".supabase.co"):
+        project_ref = storage_host.removesuffix(".supabase.co")
+        resumable_endpoint = (
+            f"https://{project_ref}.storage.supabase.co"
+            "/storage/v1/upload/resumable/sign"
+        )
+    else:
+        resumable_endpoint = (
+            f"{SUPABASE_URL.rstrip('/')}/storage/v1/upload/resumable/sign"
+        )
+    return jsonify({
+        "path": path,
+        "resumable_endpoint": resumable_endpoint,
+        "token": signed_upload["token"],
+    })
+
+
+@app.post("/hotel/profile/advert-video")
+def manage_hotel_advert_video():
+    try:
+        save_hotel_advert_video(
+            request.files.get("video"),
+            request.form.get("video_path", ""),
+            request.form.get("video_duration", ""),
+        )
+        flash("Hotel advert video saved.", "success")
+    except ValueError as error:
+        flash(str(error), "error")
+    except Exception:
+        app.logger.exception(
+            "Could not save hotel advert video for hotel %s",
+            current_hotel_id(),
+        )
+        flash("Could not save the hotel advert video. Please try again.", "error")
+    return redirect(url_for(
+        "reference_workspace", role="manager", page="online-settings"
+    ))
+
+
 @app.post("/rooms/<room_number>/online/video-upload")
 def create_room_video_upload(room_number):
     if not SUPABASE_ENABLED:
@@ -8409,10 +8636,9 @@ def reference_workspace(role, page):
         if role == "manager" and page == "online-settings" else {}
     )
     if hotel_profile:
-        hotel_profile["photo_urls"] = [
-            online_photo_url(path)
-            for path in hotel_photo_paths(hotel_profile)
-        ]
+        hotel_profile["advert_video_url"] = online_room_video_url(
+            hotel_profile.get("advert_video_path", "")
+        )
     available_rooms = [room for room in rooms if room["status"].lower() == "available"]
     calendar_days, calendar_rows = reference_calendar(rooms, reservations, reference_date)
     calendar_week_start = reference_date - timedelta(days=reference_date.weekday())

@@ -27,6 +27,7 @@ class Hotel {
     required this.coverPhotoUrl,
     this.description = '',
     this.photoUrls = const [],
+    this.videoUrl,
     this.managerWhatsapp = '',
     this.lowestOriginalRate,
     this.discountPercent = 0,
@@ -47,6 +48,7 @@ class Hotel {
       photoUrls: (json['photo_urls'] as List<dynamic>? ?? const [])
           .map((photo) => photo.toString())
           .toList(),
+      videoUrl: json['video_url']?.toString(),
       managerWhatsapp: json['manager_whatsapp']?.toString() ?? '',
       lowestOriginalRate: (json['lowest_original_rate'] as num?)?.toDouble(),
       discountPercent: (json['discount_percent'] as num?)?.toInt() ?? 0,
@@ -64,6 +66,7 @@ class Hotel {
   final String? coverPhotoUrl;
   final String description;
   final List<String> photoUrls;
+  final String? videoUrl;
   final String managerWhatsapp;
   final double? lowestOriginalRate;
   final int discountPercent;

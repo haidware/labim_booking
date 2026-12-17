@@ -1984,6 +1984,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                     child: _HotelPhotoGallery(
                       hotel: hotel,
                       emptyIcon: Icons.apartment_rounded,
+                      isApartmentPreview: _isApartmentPreview,
                       label: hotel.state.isEmpty
                           ? _isApartmentPreview
                                 ? 'APARTMENT'
@@ -2075,9 +2076,12 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                           ],
                           const SizedBox(height: 6),
                           Text(
-                            'One event ticket: ${_naira.format(_selectedPackage!.ticketFee)}'
-                            ' · Partner fee: ${_naira.format(_selectedPackage!.partnerFee)}',
+                            'One event ticket: ${_naira.format(_selectedPackage!.ticketFee)}',
                           ),
+                          if (_selectedPackage!.partnerFee > 0)
+                            Text(
+                              'Partner fee: ${_naira.format(_selectedPackage!.partnerFee)}',
+                            ),
                           for (final charge
                               in _selectedPackage!.additionalCharges)
                             Text(
@@ -2427,10 +2431,11 @@ class _HotelBookingPageState extends State<HotelBookingPage>
               label: 'One event ticket',
               value: _naira.format(ticketFee),
             ),
-            _DetailRow(
-              label: 'Guaranteed partner fee',
-              value: _naira.format(partnerFee),
-            ),
+            if (partnerFee > 0)
+              _DetailRow(
+                label: 'Guaranteed partner fee',
+                value: _naira.format(partnerFee),
+              ),
             for (final charge in additionalCharges)
               _DetailRow(
                 label: charge.name,
@@ -2599,10 +2604,11 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                           label: 'One event ticket',
                           value: _naira.format(confirmation.ticketFee),
                         ),
-                        _DetailRow(
-                          label: 'Guaranteed partner fee',
-                          value: _naira.format(confirmation.partnerFee),
-                        ),
+                        if (confirmation.partnerFee > 0)
+                          _DetailRow(
+                            label: 'Guaranteed partner fee',
+                            value: _naira.format(confirmation.partnerFee),
+                          ),
                         for (final charge in confirmation.additionalCharges)
                           _DetailRow(
                             label: charge.name,
@@ -2944,6 +2950,7 @@ class _HotelCard extends StatelessWidget {
                   _HotelPhotoGallery(
                     hotel: hotel,
                     emptyIcon: Icons.apartment_rounded,
+                    isApartmentPreview: isApartmentPreview,
                     label: hotel.state.isEmpty
                         ? isApartmentPreview
                               ? 'APARTMENT'
@@ -3209,9 +3216,10 @@ class _EventPremiumPackagesDialog extends StatelessWidget {
                         Text(
                           'One event ticket: ${formatAmount(package.ticketFee)}',
                         ),
-                        Text(
-                          'Guaranteed partner fee: ${formatAmount(package.partnerFee)}',
-                        ),
+                        if (package.partnerFee > 0)
+                          Text(
+                            'Guaranteed partner fee: ${formatAmount(package.partnerFee)}',
+                          ),
                         for (final charge in package.additionalCharges)
                           Text(
                             '${charge.name}: ${formatAmount(charge.amount)}',
@@ -4013,11 +4021,13 @@ class _HotelPhotoGallery extends StatefulWidget {
   const _HotelPhotoGallery({
     required this.hotel,
     required this.emptyIcon,
+    this.isApartmentPreview = false,
     required this.label,
   });
 
   final Hotel hotel;
   final IconData emptyIcon;
+  final bool isApartmentPreview;
   final String label;
 
   @override
@@ -4037,6 +4047,18 @@ class _HotelPhotoGalleryState extends State<_HotelPhotoGallery> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.isApartmentPreview) {
+      final videoUrl = widget.hotel.videoUrl;
+      if (videoUrl != null && videoUrl.isNotEmpty) {
+        return _HotelAdvertisementVideo(videoUrl: videoUrl);
+      }
+      return _PhotoPanel(
+        imageUrl: null,
+        emptyIcon: widget.emptyIcon,
+        label: widget.label,
+      );
+    }
+
     final photoUrls = _photoUrls;
     if (photoUrls.isEmpty) {
       return _PhotoPanel(
@@ -4081,6 +4103,145 @@ class _HotelPhotoGalleryState extends State<_HotelPhotoGallery> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _HotelAdvertisementVideo extends StatefulWidget {
+  const _HotelAdvertisementVideo({required this.videoUrl});
+
+  final String videoUrl;
+
+  @override
+  State<_HotelAdvertisementVideo> createState() =>
+      _HotelAdvertisementVideoState();
+}
+
+class _HotelAdvertisementVideoState extends State<_HotelAdvertisementVideo> {
+  VideoPlayerController? _controller;
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _togglePlayback() async {
+    final controller = _controller;
+    if (controller != null) {
+      if (controller.value.isPlaying) {
+        await controller.pause();
+      } else {
+        await controller.play();
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final nextController = VideoPlayerController.networkUrl(
+      Uri.parse(widget.videoUrl),
+    );
+    _controller = nextController;
+    try {
+      await nextController.initialize();
+      await nextController.setLooping(true);
+      await nextController.play();
+      if (mounted) setState(() {});
+    } catch (error) {
+      await nextController.dispose();
+      if (identical(_controller, nextController)) _controller = null;
+      if (mounted) {
+        setState(() {
+          _error = 'Hotel advert video could not be played.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) {
+      return ColoredBox(
+        color: const Color(0xFF102C38),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _error == null
+                    ? Icons.play_circle_outline_rounded
+                    : Icons.error_outline,
+                size: 52,
+                color: Colors.white,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _error ??
+                    (_loading ? 'Loading hotel advert…' : 'Watch hotel advert'),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (_error == null && !_loading)
+                IconButton(
+                  tooltip: 'Play hotel advert',
+                  onPressed: _togglePlayback,
+                  color: Colors.white,
+                  icon: const Icon(Icons.play_arrow_rounded, size: 32),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: AspectRatio(
+            aspectRatio: controller.value.aspectRatio,
+            child: VideoPlayer(controller),
+          ),
+        ),
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: VideoProgressIndicator(
+            controller,
+            allowScrubbing: true,
+            colors: const VideoProgressColors(
+              playedColor: Color(0xFF17607A),
+              bufferedColor: Colors.white54,
+              backgroundColor: Colors.white24,
+            ),
+          ),
+        ),
+        Positioned(
+          right: 8,
+          bottom: 12,
+          child: IconButton.filledTonal(
+            tooltip: controller.value.isPlaying
+                ? 'Pause advert'
+                : 'Play advert',
+            onPressed: _togglePlayback,
+            icon: Icon(
+              controller.value.isPlaying
+                  ? Icons.pause_rounded
+                  : Icons.play_arrow_rounded,
+            ),
+          ),
+        ),
       ],
     );
   }
