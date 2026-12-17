@@ -6,6 +6,7 @@ import 'package:flutter/material.dart'
     show
         Dialog,
         GlobalKey,
+        Icons,
         Material,
         MaterialApp,
         MaterialPageRoute,
@@ -25,17 +26,22 @@ import 'package:hotel_booking_web_app/property_category_preview_page.dart';
 import 'package:hotel_booking_web_app/rental_preview_page.dart';
 import 'package:hotel_booking_web_app/services/apartment_preview_api.dart';
 import 'package:hotel_booking_web_app/services/booking_api.dart';
+import 'package:video_player/video_player.dart' show VideoPlayer;
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 class _TestVideoPlayerPlatform extends VideoPlayerPlatform {
   final Map<int, StreamController<VideoEvent>> _streams = {};
+  final seekPositions = <Duration>[];
   int _nextPlayerId = 0;
+  int playCount = 0;
+  int playerCount = 0;
 
   @override
   Future<void> init() async {}
 
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
+    playerCount++;
     final playerId = _nextPlayerId++;
     final events = StreamController<VideoEvent>();
     _streams[playerId] = events;
@@ -62,7 +68,9 @@ class _TestVideoPlayerPlatform extends VideoPlayerPlatform {
   Future<void> setPlaybackSpeed(int playerId, double speed) async {}
 
   @override
-  Future<void> play(int playerId) async {}
+  Future<void> play(int playerId) async {
+    playCount++;
+  }
 
   @override
   Future<void> pause(int playerId) async {}
@@ -71,7 +79,9 @@ class _TestVideoPlayerPlatform extends VideoPlayerPlatform {
   Future<Duration> getPosition(int playerId) async => Duration.zero;
 
   @override
-  Future<void> seekTo(int playerId, Duration position) async {}
+  Future<void> seekTo(int playerId, Duration position) async {
+    seekPositions.add(position);
+  }
 
   @override
   Widget buildView(int playerId) => const SizedBox.shrink();
@@ -1485,6 +1495,14 @@ void main() {
   testWidgets('room cards show video first and paginate five rooms at a time', (
     tester,
   ) async {
+    final previousPlatform = VideoPlayerPlatform.instance;
+    final platform = _TestVideoPlayerPlatform();
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() async {
+      VideoPlayerPlatform.instance = previousPlatform;
+      await platform.disposeStreams();
+    });
+
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1504,6 +1522,11 @@ void main() {
     await tester.tap(find.text('View rooms'));
     await tester.pumpAndSettle();
 
+    expect(platform.playerCount, 1);
+    expect(platform.seekPositions, [const Duration(milliseconds: 100)]);
+    expect(platform.playCount, 0);
+    await tester.ensureVisible(find.text('Video'));
+    expect(find.byType(VideoPlayer), findsOneWidget);
     expect(find.text('Standard · Room 101'), findsOneWidget);
     expect(find.text('Standard · Room 105'), findsOneWidget);
     expect(find.text('Standard · Room 106'), findsNothing);
@@ -1522,7 +1545,6 @@ void main() {
       find.descendant(of: firstRoomCard, matching: find.text('Video')),
       findsOneWidget,
     );
-    await tester.ensureVisible(find.text('Video'));
     final firstRoomGallery = find.descendant(
       of: firstRoomCard,
       matching: find.byType(PageView),
@@ -1620,8 +1642,8 @@ void main() {
     await tester.ensureVisible(find.text('View rooms'));
     await tester.tap(find.text('View rooms'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('Play room video').first);
-    await tester.tap(find.byTooltip('Play room video').first);
+    await tester.ensureVisible(find.text('Video'));
+    await tester.tap(find.byIcon(Icons.play_arrow).first);
     await tester.pumpAndSettle();
     await tester.ensureVisible(
       find.byTooltip('Open room video full screen in landscape').first,
@@ -1674,8 +1696,8 @@ void main() {
     await tester.ensureVisible(find.text('View apartment').first);
     await tester.tap(find.text('View apartment').first);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('Play apartment video').first);
-    await tester.tap(find.byTooltip('Play apartment video').first);
+    await tester.ensureVisible(find.text('Video').first);
+    await tester.tap(find.byIcon(Icons.play_arrow).first);
     await tester.pumpAndSettle();
     await tester.ensureVisible(
       find.byTooltip('Open apartment video full screen in landscape').first,

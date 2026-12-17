@@ -3493,6 +3493,15 @@ class _RoomMediaGalleryState extends State<_RoomMediaGallery> {
   int _currentPage = 0;
   bool _openingFullscreen = false;
 
+  @override
+  void initState() {
+    super.initState();
+    final videoUrl = widget.room.videoUrl;
+    if (videoUrl != null && videoUrl.isNotEmpty) {
+      _initializeVideo(videoUrl);
+    }
+  }
+
   int get _mediaCount =>
       widget.room.photoUrls.length +
       ((widget.room.videoUrl?.isNotEmpty ?? false) ? 1 : 0);
@@ -3503,10 +3512,12 @@ class _RoomMediaGalleryState extends State<_RoomMediaGallery> {
     String videoUrl, {
     bool autoplay = false,
   }) async {
+    if (_videoController != null) return;
     final controller = VideoPlayerController.networkUrl(Uri.parse(videoUrl));
     _videoController = controller;
     try {
       await controller.initialize();
+      await controller.seekTo(const Duration(milliseconds: 100));
       if (autoplay) await controller.play();
       if (mounted) setState(() {});
     } catch (error, stackTrace) {
