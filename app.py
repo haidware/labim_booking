@@ -1395,20 +1395,24 @@ def public_hotels():
     if SUPABASE_ENABLED:
         hotels = get_supabase_admin().table("hotels").select(
             "id, name, slug, address, city, state, description, "
-            "advert_video_path"
+            "photo_paths, advert_video_path"
         ).eq("is_active", True).order("name").execute().data
     else:
         hotels = [
             dict(row) for row in get_db().execute(
                 """SELECT id, name, slug, address, city, state,
-                description, advert_video_path FROM hotels
+                description, photo_paths, advert_video_path FROM hotels
                 WHERE is_active = 1 ORDER BY name"""
             ).fetchall()
         ]
     for hotel in hotels:
+        photo_paths = hotel_photo_paths(hotel)
+        hotel.pop("photo_paths", None)
+        hotel["photo_urls"] = [
+            online_photo_url(photo_path) for photo_path in photo_paths
+        ]
         video_path = form_text(hotel.pop("advert_video_path", ""))
         hotel["video_url"] = online_room_video_url(video_path) if video_path else ""
-        hotel["photo_urls"] = []
     state_filter = form_text(request.args.get("state", ""))
     city_filter = form_text(request.args.get("city", "")).casefold()
     if state_filter in NIGERIAN_STATES:
@@ -5393,8 +5397,13 @@ def public_booking_api_hotels():
                 "lowest_rate": None,
                 "lowest_original_rate": None,
                 "discount_percent": 0,
-                "cover_photo_url": None,
-                "photo_urls": [],
+                "cover_photo_url": public_api_photo_url(
+                    hotel["photo_urls"][0] if hotel["photo_urls"] else None
+                ),
+                "photo_urls": [
+                    public_api_photo_url(photo_url)
+                    for photo_url in hotel["photo_urls"]
+                ],
                 "video_url": public_api_photo_url(hotel.get("video_url", "")),
             })
             continue
@@ -5405,8 +5414,13 @@ def public_booking_api_hotels():
             "lowest_rate": lowest_room["rate"],
             "lowest_original_rate": lowest_room["original_rate"],
             "discount_percent": lowest_room["discount_percent"],
-            "cover_photo_url": None,
-            "photo_urls": [],
+            "cover_photo_url": public_api_photo_url(
+                hotel["photo_urls"][0] if hotel["photo_urls"] else None
+            ),
+            "photo_urls": [
+                public_api_photo_url(photo_url)
+                for photo_url in hotel["photo_urls"]
+            ],
             "video_url": public_api_photo_url(hotel.get("video_url", "")),
         })
     return jsonify({"hotels": hotel_results})

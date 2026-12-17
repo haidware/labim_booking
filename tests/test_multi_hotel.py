@@ -1236,10 +1236,16 @@ class MultiHotelFlowTests(unittest.TestCase):
         hotel_result = hotels[0]
         self.assertTrue(hotel_result["slug"].startswith("flutter-api-hotel"))
         self.assertEqual(hotel_result["description"], hotel_description)
-        self.assertEqual(hotel_result["photo_urls"], [])
+        self.assertEqual(len(hotel_result["photo_urls"]), 2)
+        self.assertTrue(all(
+            photo_url.startswith(f"http://localhost/room-photos/{hotel_id}/")
+            for photo_url in hotel_result["photo_urls"]
+        ))
         self.assertNotIn("photo_paths", hotel_result)
         self.assertEqual(hotel_result["available_room_count"], 3)
-        self.assertIsNone(hotel_result["cover_photo_url"])
+        self.assertEqual(
+            hotel_result["cover_photo_url"], hotel_result["photo_urls"][0]
+        )
         self.assertIn(f"/room-videos/{hotel_id}/", hotel_result["video_url"])
 
         rooms_response = guest.get(

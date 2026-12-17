@@ -1985,6 +1985,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                       hotel: hotel,
                       emptyIcon: Icons.apartment_rounded,
                       isApartmentPreview: _isApartmentPreview,
+                      showAdvertisementVideo: !_isApartmentPreview,
                       label: hotel.state.isEmpty
                           ? _isApartmentPreview
                                 ? 'APARTMENT'
@@ -4033,12 +4034,14 @@ class _HotelPhotoGallery extends StatefulWidget {
     required this.hotel,
     required this.emptyIcon,
     this.isApartmentPreview = false,
+    this.showAdvertisementVideo = false,
     required this.label,
   });
 
   final Hotel hotel;
   final IconData emptyIcon;
   final bool isApartmentPreview;
+  final bool showAdvertisementVideo;
   final String label;
 
   @override
@@ -4058,7 +4061,7 @@ class _HotelPhotoGalleryState extends State<_HotelPhotoGallery> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isApartmentPreview) {
+    if (!widget.isApartmentPreview && widget.showAdvertisementVideo) {
       final videoUrl = widget.hotel.videoUrl;
       if (videoUrl != null && videoUrl.isNotEmpty) {
         return _HotelAdvertisementVideo(videoUrl: videoUrl);

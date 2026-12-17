@@ -1432,7 +1432,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('guest hotel profile shows the advert video instead of photos', (
+  testWidgets('hotel cards swipe photos; profile shows advert video', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -1451,6 +1451,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('Watch hotel advert'), findsNothing);
+    final hotelGallery = find.byType(PageView).first;
+    await tester.ensureVisible(hotelGallery);
+    await tester.drag(hotelGallery, const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+
     await tester.ensureVisible(find.text('View rooms'));
     await tester.tap(find.text('View rooms'));
     await tester.pumpAndSettle();
@@ -1852,12 +1860,13 @@ void main() {
       expect(installPromptDismissed, isTrue);
       await tester.ensureVisible(find.text('View rooms'));
       expect(find.text('A quiet city hotel with breakfast.'), findsOneWidget);
-      expect(find.text('Watch hotel advert'), findsOneWidget);
-      expect(find.text('1 / 2'), findsNothing);
+      expect(find.text('Watch hotel advert'), findsNothing);
+      expect(find.text('1 / 2'), findsOneWidget);
       await tester.tap(find.text('View rooms'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
+      expect(find.text('Watch hotel advert'), findsOneWidget);
       expect(
         find.text('Find your room at Labim Hotel and Suite'),
         findsOneWidget,
