@@ -195,6 +195,15 @@ class _BookingFlowApi extends _EmptyBookingApi {
       'https://example.com/hotel-lobby.jpg',
     ],
     videoUrl: 'https://example.com/hotel-advert.mp4',
+    upcomingEvent: HotelEvent(
+      id: 'event-1',
+      title: 'Test Festival',
+      description: 'Live music and local food.',
+      imageUrl: 'https://example.com/festival.jpg',
+      readMoreUrl: 'https://example.com/festival',
+      startDate: '2099-06-10',
+      endDate: '2099-06-12',
+    ),
   );
 
   static const room = HotelRoom(
@@ -325,6 +334,12 @@ class _BookingFlowApi extends _EmptyBookingApi {
           : '',
     };
   }
+}
+
+class _NoHotelEventsApi extends _BookingFlowApi {
+  @override
+  Future<List<HotelEvent>> loadHotelEvents({required String hotelSlug}) async =>
+      [];
 }
 
 class _PremiumBookingFlowApi extends _BookingFlowApi {
@@ -539,6 +554,25 @@ class _DiscountBookingApi extends _BookingFlowApi {
 }
 
 void main() {
+  test('hotel parses its homepage upcoming event preview', () {
+    final hotel = Hotel.fromJson({
+      'id': '1',
+      'slug': 'labim-hotel',
+      'upcoming_event': {
+        'id': 'event-1',
+        'title': 'Test Festival',
+        'description': 'Live music and local food.',
+        'image_url': 'https://example.com/festival.jpg',
+        'read_more_url': 'https://example.com/festival',
+        'start_date': '2099-06-10',
+        'end_date': '2099-06-12',
+      },
+    });
+
+    expect(hotel.upcomingEvent?.id, 'event-1');
+    expect(hotel.upcomingEvent?.title, 'Test Festival');
+  });
+
   testWidgets('hotel room selection stays standard without an event link', (
     tester,
   ) async {
@@ -570,7 +604,7 @@ void main() {
     await tester.ensureVisible(find.text('View Events'));
     await tester.tap(find.text('View Events'));
     await tester.pumpAndSettle();
-    expect(find.text('Test Festival'), findsOneWidget);
+    expect(find.text('Test Festival'), findsNWidgets(2));
     expect(find.byKey(const ValueKey('event-image-event-1')), findsOneWidget);
     expect(find.text('Read more about this event'), findsOneWidget);
     expect(find.text('Choose package'), findsNothing);
@@ -1432,7 +1466,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('hotel cards swipe photos; profile shows advert video', (
+  testWidgets('hotel profile slides from advert video to upcoming event', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -1441,16 +1475,26 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _BookingFlowApi();
+    final eventPageUris = <Uri>[];
     await tester.pumpWidget(
       HotelBookingApp(
         bookingPage: HotelBookingPage(
           api: api,
+          eventPageLauncher: (uri) async {
+            eventPageUris.add(uri);
+            return true;
+          },
           installPromptPlatform: () => 'android',
           isRunningAsInstalledApp: () => true,
         ),
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('hotel-upcoming-event-labim-hotel')),
+      findsOneWidget,
+    );
+    expect(find.text('Test Festival'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
     expect(find.text('Watch hotel advert'), findsNothing);
     final hotelGallery = find.byType(PageView).first;
@@ -1472,6 +1516,56 @@ void main() {
     );
     expect(find.text('Watch hotel advert'), findsOneWidget);
     expect(find.text('1 / 2'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('hotel-promo-upcoming-events')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('hotel-promo-upcoming-events')));
+    await tester.pumpAndSettle();
+    expect(find.text('Test Festival'), findsOneWidget);
+    expect(find.text('Live music and local food.'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hotel-promo-event-event-1')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Read more about this event'));
+    await tester.pumpAndSettle();
+    expect(eventPageUris, [Uri.parse('https://example.com/festival')]);
+    await tester.tap(find.byKey(const ValueKey('hotel-promo-video')));
+    await tester.pumpAndSettle();
+    expect(find.text('Watch hotel advert'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hotel profile hides event navigation when no events exist', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: _NoHotelEventsApi(),
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('View rooms'));
+    await tester.tap(find.text('View rooms'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Watch hotel advert'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hotel-promo-upcoming-events')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 

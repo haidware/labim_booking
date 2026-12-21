@@ -1002,6 +1002,60 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.configure_online_booking(
             manager, hotel_id, "API Suite", 75000
         )
+        today = date.today()
+        created_at = self.app_module.now_iso()
+        event_rows = [
+            (
+                f"{hotel_id}-featured-event",
+                hotel_id,
+                "Featured Hotel Event",
+                "The event shown on the homepage.",
+                "https://example.com/featured-event.jpg",
+                "https://example.com/featured-event",
+                (today + timedelta(days=10)).isoformat(),
+                (today + timedelta(days=11)).isoformat(),
+                1,
+                created_at,
+                created_at,
+            ),
+            (
+                f"{hotel_id}-later-event",
+                hotel_id,
+                "Later Hotel Event",
+                "A later event.",
+                "",
+                "",
+                (today + timedelta(days=20)).isoformat(),
+                (today + timedelta(days=21)).isoformat(),
+                1,
+                created_at,
+                created_at,
+            ),
+            (
+                f"{hotel_id}-past-event",
+                hotel_id,
+                "Past Hotel Event",
+                "An event that has already ended.",
+                "",
+                "",
+                (today - timedelta(days=10)).isoformat(),
+                (today - timedelta(days=9)).isoformat(),
+                1,
+                created_at,
+                created_at,
+            ),
+        ]
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            db.executemany(
+                """INSERT INTO hotel_events
+                (id, hotel_id, title, description, image_url, read_more_url,
+                 start_date, end_date, premium_packages_json, is_active,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)""",
+                event_rows,
+            )
+            db.commit()
         hotel_description = "A quiet city hotel with breakfast and secure parking."
         profile_save = manager.post(
             "/workspace/manager/online-settings",
@@ -1253,6 +1307,18 @@ class MultiHotelFlowTests(unittest.TestCase):
             hotel_result["cover_photo_url"], hotel_result["photo_urls"][0]
         )
         self.assertIn(f"/room-videos/{hotel_id}/", hotel_result["video_url"])
+        events_response = guest.get(
+            f"/api/public/hotels/{hotel_result['slug']}/events"
+        )
+        self.assertEqual(events_response.status_code, 200)
+        self.assertEqual(
+            hotel_result["upcoming_event"],
+            events_response.get_json()["events"][0],
+        )
+        self.assertEqual(
+            hotel_result["upcoming_event"]["id"],
+            f"{hotel_id}-featured-event",
+        )
 
         rooms_response = guest.get(
             f"/api/public/hotels/{hotel_result['slug']}/rooms",

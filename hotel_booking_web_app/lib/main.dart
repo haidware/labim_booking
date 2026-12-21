@@ -1977,23 +1977,29 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                   _buildApartmentPreviewNotice(),
                   const SizedBox(height: 18),
                 ],
-                SizedBox(
-                  height: 280,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: _HotelPhotoGallery(
-                      hotel: hotel,
-                      emptyIcon: Icons.apartment_rounded,
-                      isApartmentPreview: _isApartmentPreview,
-                      showAdvertisementVideo: !_isApartmentPreview,
-                      label: hotel.state.isEmpty
-                          ? _isApartmentPreview
-                                ? 'APARTMENT'
-                                : 'HOTEL'
-                          : hotel.state.toUpperCase(),
+                if (_isApartmentPreview)
+                  SizedBox(
+                    height: 280,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: _HotelPhotoGallery(
+                        hotel: hotel,
+                        emptyIcon: Icons.apartment_rounded,
+                        isApartmentPreview: true,
+                        label: hotel.state.isEmpty
+                            ? 'APARTMENT'
+                            : hotel.state.toUpperCase(),
+                      ),
                     ),
+                  )
+                else
+                  _HotelPromotionCarousel(
+                    key: ValueKey('hotel-promotion-${hotel.slug}'),
+                    hotel: hotel,
+                    loadEvents: () =>
+                        _api.loadHotelEvents(hotelSlug: hotel.slug),
+                    onOpenEventPage: _openEventPage,
                   ),
-                ),
                 const SizedBox(height: 22),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2935,6 +2941,7 @@ class _HotelCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final upcomingEvent = hotel.upcomingEvent;
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(17),
@@ -3045,6 +3052,56 @@ class _HotelCard extends StatelessWidget {
                         color: Color(0xFF596B70),
                         fontSize: 12,
                         height: 1.35,
+                      ),
+                    ),
+                  ],
+                  if (!isApartmentPreview && upcomingEvent != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: ValueKey('hotel-upcoming-event-${hotel.slug}'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEAF3F4),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.event_available_rounded,
+                            size: 15,
+                            color: Color(0xFF17607A),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'UPCOMING EVENT',
+                                  style: TextStyle(
+                                    color: Color(0xFF71868C),
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: .45,
+                                  ),
+                                ),
+                                Text(
+                                  upcomingEvent.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF153D4C),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -4034,14 +4091,12 @@ class _HotelPhotoGallery extends StatefulWidget {
     required this.hotel,
     required this.emptyIcon,
     this.isApartmentPreview = false,
-    this.showAdvertisementVideo = false,
     required this.label,
   });
 
   final Hotel hotel;
   final IconData emptyIcon;
   final bool isApartmentPreview;
-  final bool showAdvertisementVideo;
   final String label;
 
   @override
@@ -4061,18 +4116,6 @@ class _HotelPhotoGalleryState extends State<_HotelPhotoGallery> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isApartmentPreview && widget.showAdvertisementVideo) {
-      final videoUrl = widget.hotel.videoUrl;
-      if (videoUrl != null && videoUrl.isNotEmpty) {
-        return _HotelAdvertisementVideo(videoUrl: videoUrl);
-      }
-      return _PhotoPanel(
-        imageUrl: null,
-        emptyIcon: widget.emptyIcon,
-        label: widget.label,
-      );
-    }
-
     final photoUrls = _photoUrls;
     if (photoUrls.isEmpty) {
       return _PhotoPanel(
@@ -4123,9 +4166,13 @@ class _HotelPhotoGalleryState extends State<_HotelPhotoGallery> {
 }
 
 class _HotelAdvertisementVideo extends StatefulWidget {
-  const _HotelAdvertisementVideo({required this.videoUrl});
+  const _HotelAdvertisementVideo({
+    required this.videoUrl,
+    this.isVisible = true,
+  });
 
   final String videoUrl;
+  final bool isVisible;
 
   @override
   State<_HotelAdvertisementVideo> createState() =>
@@ -4136,6 +4183,14 @@ class _HotelAdvertisementVideoState extends State<_HotelAdvertisementVideo> {
   VideoPlayerController? _controller;
   bool _loading = false;
   String? _error;
+
+  @override
+  void didUpdateWidget(covariant _HotelAdvertisementVideo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isVisible && !widget.isVisible) {
+      _controller?.pause();
+    }
+  }
 
   Future<void> _togglePlayback() async {
     final controller = _controller;
@@ -4257,6 +4312,306 @@ class _HotelAdvertisementVideoState extends State<_HotelAdvertisementVideo> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _HotelPromotionCarousel extends StatefulWidget {
+  const _HotelPromotionCarousel({
+    super.key,
+    required this.hotel,
+    required this.loadEvents,
+    required this.onOpenEventPage,
+  });
+
+  final Hotel hotel;
+  final Future<List<HotelEvent>> Function() loadEvents;
+  final Future<void> Function(HotelEvent event) onOpenEventPage;
+
+  @override
+  State<_HotelPromotionCarousel> createState() =>
+      _HotelPromotionCarouselState();
+}
+
+class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
+  final PageController _pageController = PageController();
+  late Future<List<HotelEvent>> _eventsFuture;
+  int _currentPage = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _eventsFuture = widget.loadEvents();
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _retryLoadingEvents() async {
+    _pageController.jumpToPage(0);
+    setState(() {
+      _currentPage = 0;
+      _eventsFuture = widget.loadEvents();
+    });
+  }
+
+  String _eventDates(HotelEvent event) {
+    final start = DateTime.tryParse(event.startDate);
+    final end = DateTime.tryParse(event.endDate);
+    if (start == null || end == null) return '';
+    final formatter = DateFormat('d MMM yyyy');
+    return start == end
+        ? formatter.format(start)
+        : '${formatter.format(start)} – ${formatter.format(end)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<HotelEvent>>(
+      future: _eventsFuture,
+      builder: (context, snapshot) {
+        final events = snapshot.data ?? const <HotelEvent>[];
+        final currentPage = _currentPage > events.length
+            ? events.length
+            : _currentPage;
+        return Column(
+          children: [
+            SizedBox(
+              height: 280,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: PageView.builder(
+                  controller: _pageController,
+                  itemCount: events.length + 1,
+                  onPageChanged: (index) {
+                    if (index != _currentPage) {
+                      setState(() => _currentPage = index);
+                    }
+                  },
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      final videoUrl = widget.hotel.videoUrl;
+                      if (videoUrl == null || videoUrl.isEmpty) {
+                        return _PhotoPanel(
+                          imageUrl: null,
+                          emptyIcon: Icons.apartment_rounded,
+                          label: widget.hotel.state.isEmpty
+                              ? 'HOTEL'
+                              : widget.hotel.state.toUpperCase(),
+                        );
+                      }
+                      return _HotelAdvertisementVideo(
+                        videoUrl: videoUrl,
+                        isVisible: currentPage == 0,
+                      );
+                    }
+                    final event = events[index - 1];
+                    return _HotelEventPromoSlide(
+                      key: ValueKey('hotel-promo-event-${event.id}'),
+                      event: event,
+                      dates: _eventDates(event),
+                      onOpenEventPage: () => widget.onOpenEventPage(event),
+                    );
+                  },
+                ),
+              ),
+            ),
+            if (events.isNotEmpty)
+              Row(
+                children: [
+                  if (currentPage > 0)
+                    IconButton(
+                      key: const ValueKey('hotel-promo-video'),
+                      tooltip: 'Back to hotel video',
+                      onPressed: () => _pageController.animateToPage(
+                        0,
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOut,
+                      ),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      color: const Color(0xFF17607A),
+                    ),
+                  if (currentPage > 0)
+                    Expanded(
+                      child: Text(
+                        'UPCOMING EVENTS · $currentPage OF ${events.length}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Color(0xFF71868C),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: .5,
+                        ),
+                      ),
+                    ),
+                  if (currentPage == 0) const Spacer(),
+                  if (currentPage == 0)
+                    TextButton.icon(
+                      key: const ValueKey('hotel-promo-upcoming-events'),
+                      onPressed: () => _pageController.animateToPage(
+                        1,
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOut,
+                      ),
+                      icon: const Icon(Icons.event_available_rounded),
+                      label: Text(
+                        events.length == 1
+                            ? 'Upcoming event'
+                            : 'Upcoming events',
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF17607A),
+                      ),
+                    ),
+                  if (currentPage > 0 && currentPage < events.length)
+                    TextButton.icon(
+                      key: const ValueKey('hotel-promo-next-event'),
+                      onPressed: () => _pageController.nextPage(
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOut,
+                      ),
+                      icon: const Icon(Icons.arrow_forward_rounded),
+                      label: const Text('Next event'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF17607A),
+                      ),
+                    ),
+                ],
+              )
+            else if (snapshot.hasError)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _retryLoadingEvents,
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Events unavailable · Retry'),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _HotelEventPromoSlide extends StatelessWidget {
+  const _HotelEventPromoSlide({
+    super.key,
+    required this.event,
+    required this.dates,
+    required this.onOpenEventPage,
+  });
+
+  final HotelEvent event;
+  final String dates;
+  final VoidCallback onOpenEventPage;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final imageWidth = (constraints.maxWidth * .38)
+            .clamp(112.0, 320.0)
+            .toDouble();
+        return Container(
+          color: const Color(0xFFF2F7F8),
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (dates.isNotEmpty)
+                      Text(
+                        dates,
+                        style: const TextStyle(
+                          color: Color(0xFF17607A),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    const SizedBox(height: 7),
+                    Text(
+                      event.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF153D4C),
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        height: 1.12,
+                      ),
+                    ),
+                    if (event.description.isNotEmpty) ...[
+                      const SizedBox(height: 7),
+                      Text(
+                        event.description,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF526E78),
+                          fontSize: 13,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    if (event.readMoreUrl.isNotEmpty)
+                      TextButton(
+                        onPressed: onOpenEventPage,
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFF17607A),
+                          padding: EdgeInsets.zero,
+                          alignment: Alignment.centerLeft,
+                        ),
+                        child: const Text('Read more about this event'),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: imageWidth,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: event.imageUrl.isEmpty
+                      ? const ColoredBox(
+                          color: Color(0xFFDCE8EB),
+                          child: Center(
+                            child: Icon(
+                              Icons.event_rounded,
+                              size: 42,
+                              color: Color(0xFF71868C),
+                            ),
+                          ),
+                        )
+                      : Image.network(
+                          event.imageUrl,
+                          fit: BoxFit.cover,
+                          semanticLabel: event.title,
+                          errorBuilder: (context, error, stackTrace) =>
+                              const ColoredBox(
+                                color: Color(0xFFDCE8EB),
+                                child: Center(
+                                  child: Icon(
+                                    Icons.event_rounded,
+                                    size: 42,
+                                    color: Color(0xFF71868C),
+                                  ),
+                                ),
+                              ),
+                        ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -649,6 +649,55 @@ def normalize_hotel_event(event):
     return event
 
 
+def upcoming_hotel_events_by_hotel(hotel_ids):
+    hotel_ids = list(dict.fromkeys(str(hotel_id) for hotel_id in hotel_ids))
+    if not hotel_ids:
+        return {}
+    if SUPABASE_ENABLED:
+        rows = get_supabase_admin().table("hotel_events").select(
+            "id, hotel_id, title, description, image_url, read_more_url, "
+            "start_date, end_date, premium_packages, is_active, created_at, updated_at"
+        ).in_("hotel_id", hotel_ids).eq(
+            "is_active", True
+        ).gte(
+            "end_date", date.today().isoformat()
+        ).order(
+            "start_date"
+        ).order(
+            "title"
+        ).execute().data
+    else:
+        placeholders = ", ".join("?" for _ in hotel_ids)
+        rows = get_db().execute(
+            """SELECT id, hotel_id, title, description, image_url,
+            read_more_url, start_date, end_date, premium_packages_json,
+            is_active, created_at, updated_at FROM hotel_events
+            WHERE hotel_id IN (""" + placeholders + """)
+            AND is_active = 1 AND end_date >= ?
+            ORDER BY start_date, title""",
+            (*hotel_ids, date.today().isoformat()),
+        ).fetchall()
+
+    events_by_hotel = {}
+    for row in rows:
+        event = normalize_hotel_event(row)
+        events_by_hotel.setdefault(str(event["hotel_id"]), []).append(event)
+    return events_by_hotel
+
+
+def public_hotel_event_payload(event):
+    return {
+        "id": str(event["id"]),
+        "title": event["title"],
+        "description": event["description"],
+        "image_url": event["image_url"],
+        "read_more_url": event["read_more_url"],
+        "start_date": event["start_date"],
+        "end_date": event["end_date"],
+        "premium_packages": event["premium_packages"],
+    }
+
+
 def parse_hotel_event_id(value):
     event_id = form_text(value)
     if not event_id:
@@ -5607,11 +5656,20 @@ def public_booking_api_hotels():
     hotels = public_hotels()
     if requested_slug:
         hotels = [hotel for hotel in hotels if hotel["slug"] == requested_slug]
+    upcoming_events = upcoming_hotel_events_by_hotel(
+        [hotel["id"] for hotel in hotels]
+    )
     rooms_by_hotel = available_online_rooms_for_public_hotels(
         check_in, check_out, hotels
     )
     hotel_results = []
     for hotel in hotels:
+        hotel_upcoming_events = upcoming_events.get(str(hotel["id"]), [])
+        upcoming_event = (
+            public_hotel_event_payload(hotel_upcoming_events[0])
+            if hotel_upcoming_events
+            else None
+        )
         rooms = rooms_by_hotel.get(str(hotel["id"]), [])
         matching_rooms = filter_rooms_by_price_range(rooms, price_range)
         if not matching_rooms:
@@ -5631,6 +5689,7 @@ def public_booking_api_hotels():
                     for photo_url in hotel["photo_urls"]
                 ],
                 "video_url": public_api_photo_url(hotel.get("video_url", "")),
+                "upcoming_event": upcoming_event,
             })
             continue
         lowest_room = min(matching_rooms, key=lambda room: room["rate"])
@@ -5648,6 +5707,7 @@ def public_booking_api_hotels():
                 for photo_url in hotel["photo_urls"]
             ],
             "video_url": public_api_photo_url(hotel.get("video_url", "")),
+            "upcoming_event": upcoming_event,
         })
     return jsonify({"hotels": hotel_results})
 
@@ -5769,16 +5829,7 @@ def public_booking_api_hotel_events(hotel_slug):
         hotel["id"], active_only=True, upcoming_only=True
     )
     return jsonify({
-        "events": [{
-            "id": str(event["id"]),
-            "title": event["title"],
-            "description": event["description"],
-            "image_url": event["image_url"],
-            "read_more_url": event["read_more_url"],
-            "start_date": event["start_date"],
-            "end_date": event["end_date"],
-            "premium_packages": event["premium_packages"],
-        } for event in events],
+        "events": [public_hotel_event_payload(event) for event in events],
     })
 
 

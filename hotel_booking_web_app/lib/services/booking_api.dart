@@ -28,6 +28,7 @@ class Hotel {
     this.description = '',
     this.photoUrls = const [],
     this.videoUrl,
+    this.upcomingEvent,
     this.managerWhatsapp = '',
     this.lowestOriginalRate,
     this.discountPercent = 0,
@@ -49,6 +50,9 @@ class Hotel {
           .map((photo) => photo.toString())
           .toList(),
       videoUrl: json['video_url']?.toString(),
+      upcomingEvent: json['upcoming_event'] is Map<String, dynamic>
+          ? HotelEvent.fromJson(json['upcoming_event'] as Map<String, dynamic>)
+          : null,
       managerWhatsapp: json['manager_whatsapp']?.toString() ?? '',
       lowestOriginalRate: (json['lowest_original_rate'] as num?)?.toDouble(),
       discountPercent: (json['discount_percent'] as num?)?.toInt() ?? 0,
@@ -67,6 +71,7 @@ class Hotel {
   final String description;
   final List<String> photoUrls;
   final String? videoUrl;
+  final HotelEvent? upcomingEvent;
   final String managerWhatsapp;
   final double? lowestOriginalRate;
   final int discountPercent;
