@@ -1,0 +1,153 @@
+<section class="data-panel">
+  <div class="panel-heading">
+    <strong>Google Hotel Center mapping workspace</strong>
+    <small>Store internal property IDs, matching IDs, room mappings, and rate-plan mappings. Saving here does not create feeds or send data to Google.</small>
+  </div>
+  <p role="note">“Approved” records Controller review only; it is not confirmation of Google eligibility or acceptance. Required property details and live delivery validation will be handled separately.</p>
+  {% if hotels %}
+  {% for hotel in hotels %}
+  <details {% if not hotel.mapping %}open{% endif %}>
+    <summary>{{ hotel.name }} · {{ hotel.city or 'City not set' }}, {{ hotel.state or 'State not set' }}</summary>
+    <div class="table-wrap">
+      <h3>Property mapping</h3>
+      <form method="post" action="{{ url_for('save_google_hotel_mapping', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <label>Stable partner property ID
+          <input type="text" name="property_id" maxlength="200" value="{{ hotel.mapping.get('property_id', '') }}" required>
+        </label>
+        <label>Google hotel ID (if matched)
+          <input type="text" name="google_hotel_id" maxlength="200" value="{{ hotel.mapping.get('google_hotel_id', '') }}">
+        </label>
+        <label>Controller review
+          <select name="eligibility_status">
+            {% for status, label in [
+              ('pending_review', 'Pending review'),
+              ('approved', 'Reviewed / approved'),
+              ('rejected', 'Rejected'),
+              ('suspended', 'Suspended')
+            ] %}
+            <option value="{{ status }}" {% if hotel.mapping.get('eligibility_status', 'pending_review') == status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Google match status
+          <select name="match_status">
+            {% for status, label in [
+              ('unmatched', 'Unmatched'),
+              ('matched', 'Matched'),
+              ('needs_review', 'Needs review')
+            ] %}
+            <option value="{{ status }}" {% if hotel.mapping.get('match_status', 'unmatched') == status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button class="primary-button" type="submit">Save property mapping</button>
+      </form>
+      {% if hotel.mapping.get('reviewed_by') %}
+      <p>Last reviewed by {{ hotel.mapping.reviewed_by }}{% if hotel.mapping.get('reviewed_at') %} at {{ hotel.mapping.reviewed_at }}{% endif %}.</p>
+      {% endif %}
+    </div>
+
+    <div class="table-wrap">
+      <h3>Room-category mappings</h3>
+      {% if hotel.room_categories %}
+      {% for category in hotel.room_categories %}
+      {% set room_mapping = hotel.room_mappings.get(category, {}) %}
+      <form method="post" action="{{ url_for('save_google_room_mapping', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <input type="hidden" name="room_type" value="{{ category }}">
+        <strong>{{ category }}</strong>
+        {% if category not in hotel.current_room_categories %}
+        <small>Category no longer exists in this hotel's rooms.</small>
+        {% endif %}
+        <label>Google room ID
+          <input type="text" name="google_room_id" maxlength="200" value="{{ room_mapping.get('google_room_id', '') }}">
+        </label>
+        <label><input type="checkbox" name="is_active" value="1" {% if room_mapping.get('is_active') %}checked{% endif %}> Active mapping</label>
+        <button class="secondary-button" type="submit">Save room mapping</button>
+      </form>
+      {% endfor %}
+      {% else %}
+      <p class="empty-state">Add rooms in the hotel system before mapping room categories.</p>
+      {% endif %}
+      <p>Clear the Google room ID and save to remove a mapping. Room mappings are internal metadata only.</p>
+    </div>
+
+    <div class="table-wrap">
+      <h3>Rate-plan mappings</h3>
+      <p>Use source keys that correspond to real NaijaRooms pricing sources. Refundability and breakfast stay unspecified unless the hotel has confirmed those details.</p>
+      {% for plan in hotel.rate_plans %}
+      <form method="post" action="{{ url_for('save_google_rate_plan_mapping', hotel_id=hotel.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+        <input type="hidden" name="existing_source_key" value="{{ plan.source_key }}">
+        <label>NaijaRooms source key
+          <input type="text" name="source_key" maxlength="120" value="{{ plan.source_key }}" readonly>
+        </label>
+        <label>Google package ID
+          <input type="text" name="google_package_id" maxlength="200" value="{{ plan.google_package_id }}" required>
+        </label>
+        <label>Rate-plan name
+          <input type="text" name="name" maxlength="120" value="{{ plan.name }}" required>
+        </label>
+        <label>Description
+          <input type="text" name="description" maxlength="1000" value="{{ plan.description }}">
+        </label>
+        <label>Refundable
+          <select name="refundable">
+            <option value="" {% if plan.refundable is none %}selected{% endif %}>Not specified</option>
+            <option value="true" {% if plan.refundable == true %}selected{% endif %}>Yes</option>
+            <option value="false" {% if plan.refundable == false %}selected{% endif %}>No</option>
+          </select>
+        </label>
+        <label>Breakfast included
+          <select name="breakfast_included">
+            <option value="" {% if plan.breakfast_included is none %}selected{% endif %}>Not specified</option>
+            <option value="true" {% if plan.breakfast_included == true %}selected{% endif %}>Yes</option>
+            <option value="false" {% if plan.breakfast_included == false %}selected{% endif %}>No</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="is_active" value="1" {% if plan.is_active %}checked{% endif %}> Active mapping</label>
+        <button class="secondary-button" type="submit">Save rate-plan mapping</button>
+      </form>
+      {% endfor %}
+      <details>
+        <summary>Add a rate-plan mapping</summary>
+        <form method="post" action="{{ url_for('save_google_rate_plan_mapping', hotel_id=hotel.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ controller_csrf_token }}">
+          <label>NaijaRooms source key
+            <input type="text" name="source_key" maxlength="120" placeholder="Use an existing pricing source" required>
+          </label>
+          <label>Google package ID
+            <input type="text" name="google_package_id" maxlength="200" required>
+          </label>
+          <label>Rate-plan name
+            <input type="text" name="name" maxlength="120" required>
+          </label>
+          <label>Description
+            <input type="text" name="description" maxlength="1000">
+          </label>
+          <label>Refundable
+            <select name="refundable">
+              <option value="" selected>Not specified</option>
+              <option value="true">Yes</option>
+              <option value="false">No</option>
+            </select>
+          </label>
+          <label>Breakfast included
+            <select name="breakfast_included">
+              <option value="" selected>Not specified</option>
+              <option value="true">Yes</option>
+              <option value="false">No</option>
+            </select>
+          </label>
+          <label><input type="checkbox" name="is_active" value="1"> Active mapping</label>
+          <button class="primary-button" type="submit">Add rate-plan mapping</button>
+        </form>
+      </details>
+    </div>
+  </details>
+  {% endfor %}
+  {% else %}
+  <p class="empty-state">Register a hotel before creating Google Hotel Center mappings.</p>
+  {% endif %}
+</section>

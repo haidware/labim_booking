@@ -2711,6 +2711,7 @@ class MultiHotelFlowTests(unittest.TestCase):
             "/commandcenter/traffic",
             "/commandcenter/pricing",
             "/commandcenter/events",
+            "/commandcenter/google-hotel-center",
             "/commandcenter/payments",
             "/commandcenter/apartments",
         ):
@@ -3881,6 +3882,201 @@ class MultiHotelFlowTests(unittest.TestCase):
         self.assertIn("booking-123", sent_message.get_content())
         self.assertIn("Guest Name", sent_message.get_content())
         self.assertIn("/workspace/reception/online", sent_message.get_content())
+
+    def test_google_hotel_distribution_schema_is_additive_and_idempotent(self):
+        with self.app_module.app.app_context():
+            self.app_module.init_db()
+            db = self.app_module.get_db()
+            tables = {
+                row["name"] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            self.assertTrue({
+                "google_hotel_mappings",
+                "google_room_mappings",
+                "google_rate_plan_mappings",
+                "google_sync_outbox",
+                "google_sync_attempts",
+            }.issubset(tables))
+
+            hotel_id = "google-schema-test-hotel"
+            db.execute(
+                """INSERT INTO hotels (id, name, slug, created_at)
+                VALUES (?, 'Google Schema Test Hotel', ?, CURRENT_TIMESTAMP)""",
+                (hotel_id, "google-schema-test-hotel"),
+            )
+            other_hotel_id = "google-schema-tenant-two"
+            db.execute(
+                """INSERT INTO hotels (id, name, slug, created_at)
+                VALUES (?, 'Second Google Test Hotel', ?, CURRENT_TIMESTAMP)""",
+                (other_hotel_id, "google-schema-tenant-two"),
+            )
+            db.execute(
+                """INSERT INTO google_hotel_mappings
+                (hotel_id, property_id, created_at, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                (hotel_id, "partner-hotel-schema-test"),
+            )
+            db.execute(
+                """INSERT INTO google_hotel_mappings
+                (hotel_id, property_id, created_at, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                (other_hotel_id, "partner-hotel-schema-test-two"),
+            )
+            for tenant_id in (hotel_id, other_hotel_id):
+                db.execute(
+                    """INSERT INTO google_room_mappings
+                    (hotel_id, room_type, google_room_id, created_at, updated_at)
+                    VALUES (?, 'Standard', 'standard', CURRENT_TIMESTAMP,
+                            CURRENT_TIMESTAMP)""",
+                    (tenant_id,),
+                )
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM google_room_mappings WHERE room_type = 'Standard'"
+                ).fetchone()[0],
+                2,
+            )
+            db.execute(
+                """INSERT INTO google_sync_outbox
+                (id, hotel_id, event_type, dedupe_key, next_attempt_at,
+                 created_at, updated_at)
+                VALUES (?, ?, 'full_sync', ?, CURRENT_TIMESTAMP,
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                ("google-outbox-schema-test", hotel_id, "schema-test-dedupe"),
+            )
+            db.execute(
+                """INSERT INTO google_sync_attempts
+                (outbox_id, attempt_number, attempted_at)
+                VALUES (?, 1, CURRENT_TIMESTAMP)""",
+                ("google-outbox-schema-test",),
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    """INSERT INTO google_sync_outbox
+                    (id, hotel_id, event_type, dedupe_key, next_attempt_at,
+                     created_at, updated_at)
+                    VALUES (?, ?, 'full_sync', ?, CURRENT_TIMESTAMP,
+                            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                    ("google-outbox-duplicate-test", hotel_id, "schema-test-dedupe"),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    """INSERT INTO google_sync_attempts
+                    (outbox_id, attempt_number, attempted_at)
+                    VALUES (?, 1, CURRENT_TIMESTAMP)""",
+                    ("google-outbox-schema-test",),
+                )
+
+    def test_controller_can_manage_google_hotel_mappings_without_syncing(self):
+        controller = self.app_module.app.test_client()
+        with controller.session_transaction() as current_session:
+            current_session["user_role"] = "controller"
+            current_session["username"] = "mapping-controller"
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            hotel_id = self.app_module.DEFAULT_HOTEL_ID
+            db.execute(
+                """INSERT INTO rooms
+                (number, hotel_id, name, beds, rate, status)
+                VALUES ('google-map-test-room', ?, 'Google Mapping Test',
+                        1, 50000, 'available')""",
+                (hotel_id,),
+            )
+            db.commit()
+            outbox_before = db.execute(
+                "SELECT COUNT(*) FROM google_sync_outbox WHERE hotel_id = ?",
+                (hotel_id,),
+            ).fetchone()[0]
+
+        page = controller.get("/commandcenter/google-hotel-center")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Google Hotel Center mapping workspace", page.data)
+        self.assertIn(b"Google Mapping Test", page.data)
+        with controller.session_transaction() as current_session:
+            csrf_token = current_session["controller_csrf_token"]
+
+        invalid_match = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/google-mapping",
+            data={
+                "csrf_token": csrf_token,
+                "property_id": "naijarooms-test-property",
+                "google_hotel_id": "",
+                "eligibility_status": "pending_review",
+                "match_status": "matched",
+            },
+            follow_redirects=True,
+        )
+        self.assertIn(b"Enter the Google hotel ID", invalid_match.data)
+        saved_property = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/google-mapping",
+            data={
+                "csrf_token": csrf_token,
+                "property_id": "naijarooms-test-property",
+                "google_hotel_id": "",
+                "eligibility_status": "pending_review",
+                "match_status": "unmatched",
+            },
+        )
+        self.assertEqual(saved_property.status_code, 302)
+        saved_room = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/google-room-mapping",
+            data={
+                "csrf_token": csrf_token,
+                "room_type": "Google Mapping Test",
+                "google_room_id": "google-test-room",
+                "is_active": "1",
+            },
+        )
+        self.assertEqual(saved_room.status_code, 302)
+        saved_rate_plan = controller.post(
+            f"/commandcenter/hotels/{hotel_id}/google-rate-plan-mapping",
+            data={
+                "csrf_token": csrf_token,
+                "source_key": "base-test",
+                "google_package_id": "base-test",
+                "name": "Base rate",
+                "description": "Maps the existing room rate.",
+                "refundable": "",
+                "breakfast_included": "",
+                "is_active": "1",
+            },
+        )
+        self.assertEqual(saved_rate_plan.status_code, 302)
+
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            mapping = db.execute(
+                "SELECT property_id, eligibility_status FROM google_hotel_mappings WHERE hotel_id = ?",
+                (hotel_id,),
+            ).fetchone()
+            self.assertEqual(mapping["property_id"], "naijarooms-test-property")
+            self.assertEqual(mapping["eligibility_status"], "pending_review")
+            room_mapping = db.execute(
+                """SELECT google_room_id, is_active FROM google_room_mappings
+                WHERE hotel_id = ? AND room_type = 'Google Mapping Test'""",
+                (hotel_id,),
+            ).fetchone()
+            self.assertEqual(room_mapping["google_room_id"], "google-test-room")
+            self.assertEqual(room_mapping["is_active"], 1)
+            rate_plan = db.execute(
+                """SELECT source_key, google_package_id, refundable,
+                breakfast_included, is_active FROM google_rate_plan_mappings
+                WHERE hotel_id = ? AND source_key = 'base-test'""",
+                (hotel_id,),
+            ).fetchone()
+            self.assertEqual(rate_plan["google_package_id"], "base-test")
+            self.assertIsNone(rate_plan["refundable"])
+            self.assertIsNone(rate_plan["breakfast_included"])
+            self.assertEqual(rate_plan["is_active"], 1)
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM google_sync_outbox WHERE hotel_id = ?",
+                    (hotel_id,),
+                ).fetchone()[0],
+                outbox_before,
+            )
 
 
 if __name__ == "__main__":

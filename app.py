@@ -2586,6 +2586,91 @@ def init_db():
             created_at TEXT NOT NULL,
             paid_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS google_hotel_mappings (
+            hotel_id TEXT PRIMARY KEY REFERENCES hotels(id) ON DELETE CASCADE,
+            property_id TEXT NOT NULL UNIQUE CHECK (length(trim(property_id)) > 0),
+            google_hotel_id TEXT,
+            eligibility_status TEXT NOT NULL DEFAULT 'pending_review'
+                CHECK (eligibility_status IN (
+                    'pending_review', 'approved', 'rejected', 'suspended'
+                )),
+            match_status TEXT NOT NULL DEFAULT 'unmatched'
+                CHECK (match_status IN ('unmatched', 'matched', 'needs_review')),
+            validation_json TEXT NOT NULL DEFAULT '{}',
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            last_synced_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (google_hotel_id IS NULL OR length(trim(google_hotel_id)) > 0)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS google_hotel_mappings_google_id_idx
+            ON google_hotel_mappings (google_hotel_id)
+            WHERE google_hotel_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS google_room_mappings (
+            hotel_id TEXT NOT NULL REFERENCES hotels(id) ON DELETE CASCADE,
+            room_type TEXT NOT NULL CHECK (length(trim(room_type)) > 0),
+            google_room_id TEXT NOT NULL CHECK (length(trim(google_room_id)) > 0),
+            is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (hotel_id, room_type),
+            UNIQUE (hotel_id, google_room_id)
+        );
+        CREATE TABLE IF NOT EXISTS google_rate_plan_mappings (
+            hotel_id TEXT NOT NULL REFERENCES hotels(id) ON DELETE CASCADE,
+            source_key TEXT NOT NULL CHECK (length(trim(source_key)) > 0),
+            google_package_id TEXT NOT NULL
+                CHECK (length(trim(google_package_id)) > 0),
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            description TEXT NOT NULL DEFAULT '',
+            refundable INTEGER CHECK (refundable IN (0, 1) OR refundable IS NULL),
+            breakfast_included INTEGER
+                CHECK (breakfast_included IN (0, 1) OR breakfast_included IS NULL),
+            is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (hotel_id, source_key),
+            UNIQUE (hotel_id, google_package_id)
+        );
+        CREATE TABLE IF NOT EXISTS google_sync_outbox (
+            id TEXT PRIMARY KEY,
+            hotel_id TEXT REFERENCES hotels(id) ON DELETE SET NULL,
+            event_type TEXT NOT NULL CHECK (event_type IN (
+                'property', 'room_data', 'rate', 'availability', 'inventory',
+                'full_sync', 'remove_property'
+            )),
+            dedupe_key TEXT NOT NULL UNIQUE
+                CHECK (length(trim(dedupe_key)) > 0),
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN (
+                    'pending', 'processing', 'succeeded', 'failed'
+                )),
+            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+                next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            locked_at TEXT,
+            locked_by TEXT,
+            last_error TEXT,
+            last_response TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS google_sync_outbox_ready_idx
+            ON google_sync_outbox (status, next_attempt_at, created_at);
+        CREATE INDEX IF NOT EXISTS google_sync_outbox_hotel_created_idx
+            ON google_sync_outbox (hotel_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS google_sync_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            outbox_id TEXT NOT NULL
+                REFERENCES google_sync_outbox(id) ON DELETE CASCADE,
+            attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+            http_status INTEGER,
+            response_body TEXT,
+            error_message TEXT,
+            attempted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (outbox_id, attempt_number)
+        );
         """
     )
     shortlet_columns = {
@@ -5349,8 +5434,10 @@ def require_workspace_login():
     if endpoint in {
         "command_center", "command_center_registrations",
         "command_center_traffic", "command_center_pricing",
-        "command_center_events",
+        "command_center_events", "command_center_google_hotel_center",
         "command_center_payments", "command_center_payment_reports", "issue_hotel_id",
+        "save_google_hotel_mapping", "save_google_room_mapping",
+        "save_google_rate_plan_mapping",
         "command_center_apartments", "save_command_center_apartment",
         "create_shortlet_video_upload", "save_command_center_hotel_discount",
         "create_command_center_hotel_advert_video_upload",
@@ -6467,6 +6554,89 @@ def command_center_events_for_display():
     return hotels
 
 
+def google_hotel_center_dashboard():
+    if SUPABASE_ENABLED:
+        client = get_supabase_admin()
+        hotels = client.table("hotels").select(
+            "id, hotel_number, name, address, city, state"
+        ).order("hotel_number").execute().data
+        mappings = client.table("google_hotel_mappings").select(
+            "hotel_id, property_id, google_hotel_id, eligibility_status, "
+            "match_status, reviewed_by, reviewed_at, last_synced_at"
+        ).execute().data
+        rooms = client.table("rooms").select(
+            "hotel_id, name"
+        ).execute().data
+        room_mappings = client.table("google_room_mappings").select(
+            "hotel_id, room_type, google_room_id, is_active"
+        ).execute().data
+        rate_plans = client.table("google_rate_plan_mappings").select(
+            "hotel_id, source_key, google_package_id, name, description, "
+            "refundable, breakfast_included, is_active"
+        ).execute().data
+    else:
+        db = get_db()
+        hotels = [dict(row) for row in db.execute(
+            """SELECT id, hotel_number, name, address, city, state
+            FROM hotels ORDER BY hotel_number"""
+        ).fetchall()]
+        mappings = [dict(row) for row in db.execute(
+            """SELECT hotel_id, property_id, google_hotel_id,
+            eligibility_status, match_status, reviewed_by, reviewed_at,
+            last_synced_at FROM google_hotel_mappings"""
+        ).fetchall()]
+        rooms = [dict(row) for row in db.execute(
+            "SELECT hotel_id, name FROM rooms"
+        ).fetchall()]
+        room_mappings = [dict(row) for row in db.execute(
+            """SELECT hotel_id, room_type, google_room_id, is_active
+            FROM google_room_mappings"""
+        ).fetchall()]
+        rate_plans = [dict(row) for row in db.execute(
+            """SELECT hotel_id, source_key, google_package_id, name,
+            description, refundable, breakfast_included, is_active
+            FROM google_rate_plan_mappings"""
+        ).fetchall()]
+
+    mappings_by_hotel = {str(row["hotel_id"]): row for row in mappings}
+    room_names_by_hotel = {}
+    for row in rooms:
+        room_names_by_hotel.setdefault(str(row["hotel_id"]), set()).add(
+            form_text(row.get("name"))
+        )
+    room_mappings_by_hotel = {}
+    for row in room_mappings:
+        room_mappings_by_hotel.setdefault(str(row["hotel_id"]), {})[
+            row["room_type"]
+        ] = row
+    rate_plans_by_hotel = {}
+    for row in rate_plans:
+        rate_plans_by_hotel.setdefault(str(row["hotel_id"]), []).append(row)
+
+    for hotel in hotels:
+        hotel_id = str(hotel["id"])
+        hotel["mapping"] = mappings_by_hotel.get(hotel_id, {})
+        existing_room_mappings = room_mappings_by_hotel.get(hotel_id, {})
+        hotel["room_mappings"] = existing_room_mappings
+        hotel["current_room_categories"] = sorted(
+            category for category in room_names_by_hotel.get(hotel_id, set())
+            if category
+        )
+        hotel["room_categories"] = sorted(
+            category
+            for category in (
+                set(hotel["current_room_categories"])
+                | set(existing_room_mappings)
+            )
+            if category
+        )
+        hotel["rate_plans"] = sorted(
+            rate_plans_by_hotel.get(hotel_id, []),
+            key=lambda row: row["source_key"],
+        )
+    return hotels
+
+
 def render_command_center_page(page):
     page_details = {
         "overview": (
@@ -6494,6 +6664,11 @@ def render_command_center_page(page):
             "Hotel events",
             "Publish hotel events and configure event-specific room rates.",
         ),
+        "google_hotel_center": (
+            "Google Hotel Center",
+            "Google Hotel Center mappings",
+            "Review property IDs and map room categories and rate plans. These settings do not send data to Google.",
+        ),
         "payments": (
             "Hotel payments",
             "Hotel payments and booking history",
@@ -6511,6 +6686,8 @@ def render_command_center_page(page):
     elif page == "events":
         page_context["hotels"] = command_center_events_for_display()
         page_context["today"] = date.today().isoformat()
+    elif page == "google_hotel_center":
+        page_context["hotels"] = google_hotel_center_dashboard()
     if page == "registrations":
         page_context["issued_hotel_ids"] = command_center_hotel_ids()
     elif page == "traffic":
@@ -6701,6 +6878,361 @@ def command_center_pricing():
 @app.get("/commandcenter/events")
 def command_center_events():
     return render_command_center_page("events")
+
+
+@app.get("/commandcenter/google-hotel-center")
+def command_center_google_hotel_center():
+    return render_command_center_page("google_hotel_center")
+
+
+def controller_form_is_valid():
+    expected = session.get("controller_csrf_token", "")
+    submitted = request.form.get("csrf_token", "")
+    return bool(expected) and hmac.compare_digest(expected, submitted)
+
+
+def google_hotel_exists(hotel_id):
+    if SUPABASE_ENABLED:
+        return bool(get_supabase_admin().table("hotels").select(
+            "id"
+        ).eq("id", hotel_id).limit(1).execute().data)
+    return bool(get_db().execute(
+        "SELECT 1 FROM hotels WHERE id = ?", (hotel_id,)
+    ).fetchone())
+
+
+def google_mapping_conflict(column, value, hotel_id):
+    if not value:
+        return False
+    if SUPABASE_ENABLED:
+        query = get_supabase_admin().table("google_hotel_mappings").select(
+            "hotel_id"
+        ).eq(column, value).neq("hotel_id", hotel_id).limit(1)
+        return bool(query.execute().data)
+    return bool(get_db().execute(
+        f"SELECT 1 FROM google_hotel_mappings WHERE {column} = ? "
+        "AND hotel_id != ?",
+        (value, hotel_id),
+    ).fetchone())
+
+
+def nullable_google_boolean(value):
+    if value == "":
+        return None
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise ValueError("Choose yes, no, or not specified.")
+
+
+def google_hotel_center_redirect():
+    return redirect(url_for("command_center_google_hotel_center"))
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/google-mapping")
+def save_google_hotel_mapping(hotel_id):
+    if not controller_form_is_valid():
+        flash("This form expired. Refresh the page and try again.", "error")
+        return google_hotel_center_redirect()
+    if not google_hotel_exists(hotel_id):
+        abort(404)
+
+    property_id = form_text(request.form.get("property_id"))
+    google_hotel_id = form_text(request.form.get("google_hotel_id"))
+    eligibility_status = form_text(request.form.get("eligibility_status"))
+    match_status = form_text(request.form.get("match_status"))
+    if not property_id or len(property_id) > 200:
+        flash("Enter a stable partner property ID of 1–200 characters.", "error")
+        return google_hotel_center_redirect()
+    if len(google_hotel_id) > 200:
+        flash("Google hotel IDs must be 200 characters or fewer.", "error")
+        return google_hotel_center_redirect()
+    if eligibility_status not in {
+        "pending_review", "approved", "rejected", "suspended"
+    }:
+        flash("Choose a valid Controller review status.", "error")
+        return google_hotel_center_redirect()
+    if match_status not in {"unmatched", "matched", "needs_review"}:
+        flash("Choose a valid Google matching status.", "error")
+        return google_hotel_center_redirect()
+    if match_status == "matched" and not google_hotel_id:
+        flash("Enter the Google hotel ID before marking this property as matched.", "error")
+        return google_hotel_center_redirect()
+    if google_hotel_id and match_status == "unmatched":
+        flash("Set the match status to matched or needs review when a Google hotel ID is present.", "error")
+        return google_hotel_center_redirect()
+    if google_mapping_conflict("property_id", property_id, hotel_id):
+        flash("That partner property ID is already assigned to another hotel.", "error")
+        return google_hotel_center_redirect()
+    if google_hotel_id and google_mapping_conflict(
+        "google_hotel_id", google_hotel_id, hotel_id
+    ):
+        flash("That Google hotel ID is already assigned to another hotel.", "error")
+        return google_hotel_center_redirect()
+
+    reviewed_at = now_iso() if eligibility_status != "pending_review" else None
+    values = {
+        "hotel_id": hotel_id,
+        "property_id": property_id,
+        "google_hotel_id": google_hotel_id or None,
+        "eligibility_status": eligibility_status,
+        "match_status": match_status,
+        "reviewed_by": (
+            form_text(session.get("username")) if reviewed_at else None
+        ),
+        "reviewed_at": reviewed_at,
+        "updated_at": now_iso(),
+    }
+    if SUPABASE_ENABLED:
+        existing = get_supabase_admin().table(
+            "google_hotel_mappings"
+        ).select("property_id, last_synced_at").eq(
+            "hotel_id", hotel_id
+        ).limit(1).execute().data
+        if (
+            existing and existing[0].get("last_synced_at")
+            and existing[0]["property_id"] != property_id
+        ):
+            flash("A property ID cannot be changed after it has been synchronized.", "error")
+            return google_hotel_center_redirect()
+        get_supabase_admin().table("google_hotel_mappings").upsert(
+            values, on_conflict="hotel_id"
+        ).execute()
+    else:
+        existing = get_db().execute(
+            """SELECT property_id, last_synced_at FROM google_hotel_mappings
+            WHERE hotel_id = ?""",
+            (hotel_id,),
+        ).fetchone()
+        if (
+            existing and existing["last_synced_at"]
+            and existing["property_id"] != property_id
+        ):
+            flash("A property ID cannot be changed after it has been synchronized.", "error")
+            return google_hotel_center_redirect()
+        get_db().execute(
+            """INSERT INTO google_hotel_mappings
+            (hotel_id, property_id, google_hotel_id, eligibility_status,
+             match_status, reviewed_by, reviewed_at, updated_at)
+            VALUES (:hotel_id, :property_id, :google_hotel_id,
+                    :eligibility_status, :match_status, :reviewed_by,
+                    :reviewed_at, :updated_at)
+            ON CONFLICT(hotel_id) DO UPDATE SET
+              property_id = excluded.property_id,
+              google_hotel_id = excluded.google_hotel_id,
+              eligibility_status = excluded.eligibility_status,
+              match_status = excluded.match_status,
+              reviewed_by = excluded.reviewed_by,
+              reviewed_at = excluded.reviewed_at,
+              updated_at = excluded.updated_at""",
+            values,
+        )
+        get_db().commit()
+    flash("Google Hotel Center property mapping saved. No data was sent to Google.")
+    return google_hotel_center_redirect()
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/google-room-mapping")
+def save_google_room_mapping(hotel_id):
+    if not controller_form_is_valid():
+        flash("This form expired. Refresh the page and try again.", "error")
+        return google_hotel_center_redirect()
+    if not google_hotel_exists(hotel_id):
+        abort(404)
+
+    room_type = form_text(request.form.get("room_type"))
+    google_room_id = form_text(request.form.get("google_room_id"))
+    is_active = request.form.get("is_active") == "1"
+    category_exists = room_type in hotel_room_categories(hotel_id)
+    if SUPABASE_ENABLED:
+        existing_mapping = get_supabase_admin().table(
+            "google_room_mappings"
+        ).select("room_type").eq("hotel_id", hotel_id).eq(
+            "room_type", room_type
+        ).limit(1).execute().data
+    else:
+        existing_mapping = get_db().execute(
+            """SELECT room_type FROM google_room_mappings
+            WHERE hotel_id = ? AND room_type = ?""",
+            (hotel_id, room_type),
+        ).fetchone()
+    if not category_exists and not existing_mapping:
+        flash("Choose a room category that belongs to this hotel.", "error")
+        return google_hotel_center_redirect()
+    if not category_exists and google_room_id and is_active:
+        flash("A room category no longer in use cannot be activated.", "error")
+        return google_hotel_center_redirect()
+    if len(google_room_id) > 200:
+        flash("Google room IDs must be 200 characters or fewer.", "error")
+        return google_hotel_center_redirect()
+    if is_active and not google_room_id:
+        flash("Enter a Google room ID before activating this mapping.", "error")
+        return google_hotel_center_redirect()
+
+    if not google_room_id:
+        if SUPABASE_ENABLED:
+            get_supabase_admin().table("google_room_mappings").delete().eq(
+                "hotel_id", hotel_id
+            ).eq("room_type", room_type).execute()
+        else:
+            get_db().execute(
+                "DELETE FROM google_room_mappings WHERE hotel_id = ? AND room_type = ?",
+                (hotel_id, room_type),
+            )
+            get_db().commit()
+        flash("Google room mapping cleared.")
+        return google_hotel_center_redirect()
+
+    if SUPABASE_ENABLED:
+        duplicate = get_supabase_admin().table("google_room_mappings").select(
+            "room_type"
+        ).eq("hotel_id", hotel_id).eq(
+            "google_room_id", google_room_id
+        ).neq("room_type", room_type).limit(1).execute().data
+        if duplicate:
+            flash("That Google room ID is already mapped to another category.", "error")
+            return google_hotel_center_redirect()
+    else:
+        duplicate = get_db().execute(
+            """SELECT 1 FROM google_room_mappings
+            WHERE hotel_id = ? AND google_room_id = ? AND room_type != ?""",
+            (hotel_id, google_room_id, room_type),
+        ).fetchone()
+        if duplicate:
+            flash("That Google room ID is already mapped to another category.", "error")
+            return google_hotel_center_redirect()
+
+    values = {
+        "hotel_id": hotel_id,
+        "room_type": room_type,
+        "google_room_id": google_room_id,
+        "is_active": is_active,
+        "updated_at": now_iso(),
+    }
+    if SUPABASE_ENABLED:
+        get_supabase_admin().table("google_room_mappings").upsert(
+            values, on_conflict="hotel_id,room_type"
+        ).execute()
+    else:
+        get_db().execute(
+            """INSERT INTO google_room_mappings
+            (hotel_id, room_type, google_room_id, is_active, updated_at)
+            VALUES (:hotel_id, :room_type, :google_room_id, :is_active, :updated_at)
+            ON CONFLICT(hotel_id, room_type) DO UPDATE SET
+              google_room_id = excluded.google_room_id,
+              is_active = excluded.is_active,
+              updated_at = excluded.updated_at""",
+            values,
+        )
+        get_db().commit()
+    flash("Google room mapping saved. No data was sent to Google.")
+    return google_hotel_center_redirect()
+
+
+@app.post("/commandcenter/hotels/<hotel_id>/google-rate-plan-mapping")
+def save_google_rate_plan_mapping(hotel_id):
+    if not controller_form_is_valid():
+        flash("This form expired. Refresh the page and try again.", "error")
+        return google_hotel_center_redirect()
+    if not google_hotel_exists(hotel_id):
+        abort(404)
+
+    source_key = form_text(request.form.get("source_key"))
+    existing_source_key = form_text(
+        request.form.get("existing_source_key")
+    )
+    google_package_id = form_text(request.form.get("google_package_id"))
+    name = form_text(request.form.get("name"))
+    description = form_text(request.form.get("description"))
+    try:
+        refundable = nullable_google_boolean(
+            request.form.get("refundable", "")
+        )
+        breakfast_included = nullable_google_boolean(
+            request.form.get("breakfast_included", "")
+        )
+    except ValueError as error:
+        flash(str(error), "error")
+        return google_hotel_center_redirect()
+    if (
+        not source_key or len(source_key) > 120
+        or not google_package_id or len(google_package_id) > 200
+        or not name or len(name) > 120 or len(description) > 1000
+    ):
+        flash("Enter valid source and Google package IDs, a name, and a description within the field limits.", "error")
+        return google_hotel_center_redirect()
+    if existing_source_key and source_key != existing_source_key:
+        flash("A rate-plan source key cannot be changed; deactivate it and add a new mapping.", "error")
+        return google_hotel_center_redirect()
+
+    if SUPABASE_ENABLED:
+        client = get_supabase_admin()
+        if existing_source_key:
+            existing = client.table("google_rate_plan_mappings").select(
+                "source_key"
+            ).eq("hotel_id", hotel_id).eq(
+                "source_key", existing_source_key
+            ).limit(1).execute().data
+            if not existing:
+                abort(404)
+        duplicate = client.table("google_rate_plan_mappings").select(
+            "source_key"
+        ).eq("hotel_id", hotel_id).eq(
+            "google_package_id", google_package_id
+        ).neq("source_key", source_key).limit(1).execute().data
+    else:
+        if existing_source_key and not get_db().execute(
+            """SELECT 1 FROM google_rate_plan_mappings
+            WHERE hotel_id = ? AND source_key = ?""",
+            (hotel_id, existing_source_key),
+        ).fetchone():
+            abort(404)
+        duplicate = get_db().execute(
+            """SELECT 1 FROM google_rate_plan_mappings
+            WHERE hotel_id = ? AND google_package_id = ? AND source_key != ?""",
+            (hotel_id, google_package_id, source_key),
+        ).fetchone()
+    if duplicate:
+        flash("That Google package ID is already mapped for this hotel.", "error")
+        return google_hotel_center_redirect()
+
+    values = {
+        "hotel_id": hotel_id,
+        "source_key": source_key,
+        "google_package_id": google_package_id,
+        "name": name,
+        "description": description,
+        "refundable": refundable,
+        "breakfast_included": breakfast_included,
+        "is_active": request.form.get("is_active") == "1",
+        "updated_at": now_iso(),
+    }
+    if SUPABASE_ENABLED:
+        client.table("google_rate_plan_mappings").upsert(
+            values, on_conflict="hotel_id,source_key"
+        ).execute()
+    else:
+        get_db().execute(
+            """INSERT INTO google_rate_plan_mappings
+            (hotel_id, source_key, google_package_id, name, description,
+             refundable, breakfast_included, is_active, updated_at)
+            VALUES (:hotel_id, :source_key, :google_package_id, :name,
+                    :description, :refundable, :breakfast_included,
+                    :is_active, :updated_at)
+            ON CONFLICT(hotel_id, source_key) DO UPDATE SET
+              google_package_id = excluded.google_package_id,
+              name = excluded.name,
+              description = excluded.description,
+              refundable = excluded.refundable,
+              breakfast_included = excluded.breakfast_included,
+              is_active = excluded.is_active,
+              updated_at = excluded.updated_at""",
+            values,
+        )
+        get_db().commit()
+    flash("Google rate-plan mapping saved. No prices or availability were sent.")
+    return google_hotel_center_redirect()
 
 
 @app.get("/commandcenter/payments")
