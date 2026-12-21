@@ -4374,9 +4374,8 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
       future: _eventsFuture,
       builder: (context, snapshot) {
         final events = snapshot.data ?? const <HotelEvent>[];
-        final currentPage = _currentPage > events.length
-            ? events.length
-            : _currentPage;
+        final lastPage = events.isEmpty ? 1 : events.length;
+        final currentPage = _currentPage > lastPage ? lastPage : _currentPage;
         return Column(
           children: [
             SizedBox(
@@ -4385,7 +4384,7 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
                 borderRadius: BorderRadius.circular(16),
                 child: PageView.builder(
                   controller: _pageController,
-                  itemCount: events.length + 1,
+                  itemCount: events.isEmpty ? 2 : events.length + 1,
                   onPageChanged: (index) {
                     if (index != _currentPage) {
                       setState(() => _currentPage = index);
@@ -4408,6 +4407,14 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
                         isVisible: currentPage == 0,
                       );
                     }
+                    if (events.isEmpty) {
+                      return _HotelEventStatusPromoSlide(
+                        isLoading:
+                            snapshot.connectionState != ConnectionState.done,
+                        hasError: snapshot.hasError,
+                        onRetry: _retryLoadingEvents,
+                      );
+                    }
                     final event = events[index - 1];
                     return _HotelEventPromoSlide(
                       key: ValueKey('hotel-promo-event-${event.id}'),
@@ -4419,7 +4426,7 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
                 ),
               ),
             ),
-            if (events.isNotEmpty)
+            if (events.isNotEmpty || !snapshot.hasError)
               Row(
                 children: [
                   if (currentPage > 0)
@@ -4437,7 +4444,9 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
                   if (currentPage > 0)
                     Expanded(
                       child: Text(
-                        'UPCOMING EVENTS · $currentPage OF ${events.length}',
+                        events.isEmpty
+                            ? 'HOTEL EVENTS'
+                            : 'UPCOMING EVENTS · $currentPage OF ${events.length}',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Color(0xFF71868C),
@@ -4458,7 +4467,9 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
                       ),
                       icon: const Icon(Icons.event_available_rounded),
                       label: Text(
-                        events.length == 1
+                        events.isEmpty
+                            ? 'View hotel events'
+                            : events.length == 1
                             ? 'Upcoming event'
                             : 'Upcoming events',
                       ),
@@ -4612,6 +4623,75 @@ class _HotelEventPromoSlide extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _HotelEventStatusPromoSlide extends StatelessWidget {
+  const _HotelEventStatusPromoSlide({
+    required this.isLoading,
+    required this.hasError,
+    required this.onRetry,
+  });
+
+  final bool isLoading;
+  final bool hasError;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = isLoading
+        ? 'Loading upcoming events…'
+        : hasError
+        ? 'Events are unavailable'
+        : 'No upcoming events';
+    final detail = hasError
+        ? 'Please try again.'
+        : 'Check back later for events at this hotel.';
+
+    return Container(
+      key: const ValueKey('hotel-promo-event-status'),
+      color: const Color(0xFFF2F7F8),
+      padding: const EdgeInsets.all(20),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isLoading)
+              const CircularProgressIndicator(color: Color(0xFF17607A))
+            else
+              Icon(
+                hasError
+                    ? Icons.event_busy_rounded
+                    : Icons.event_available_rounded,
+                size: 42,
+                color: const Color(0xFF71868C),
+              ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: const TextStyle(
+                color: Color(0xFF153D4C),
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              detail,
+              style: const TextStyle(color: Color(0xFF526E78), fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+            if (hasError)
+              TextButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

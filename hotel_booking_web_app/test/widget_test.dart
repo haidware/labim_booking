@@ -1537,7 +1537,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('hotel profile hides event navigation when no events exist', (
+  testWidgets('hotel profile keeps event navigation visible when empty', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -1564,8 +1564,15 @@ void main() {
     expect(find.text('Watch hotel advert'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('hotel-promo-upcoming-events')),
-      findsNothing,
+      findsOneWidget,
     );
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('hotel-promo-upcoming-events')),
+    );
+    await tester.tap(find.byKey(const ValueKey('hotel-promo-upcoming-events')));
+    await tester.pumpAndSettle();
+    expect(find.text('No upcoming events'), findsOneWidget);
+    expect(find.byKey(const ValueKey('hotel-promo-video')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
