@@ -2035,6 +2035,79 @@ class MultiHotelFlowTests(unittest.TestCase):
             ).fetchone()["discount_cancelled_at"]
             self.assertIsNotNone(cancelled_at)
 
+    def test_public_hotel_event_permalink_is_indexable(self):
+        manager = self.app_module.app.test_client()
+        hotel_id = self.register_hotel(
+            manager, "Search Results Hotel", "search-event",
+            "1 Main Road", "Lagos", "Lagos",
+        )
+        today = date.today()
+        event_id = "search-results-event"
+        timestamp = self.app_module.now_iso()
+        with self.app_module.app.app_context():
+            db = self.app_module.get_db()
+            hotel = db.execute(
+                "SELECT slug FROM hotels WHERE id = ?", (hotel_id,)
+            ).fetchone()
+            db.execute(
+                """INSERT INTO hotel_events
+                (id, hotel_id, title, description, image_url, read_more_url,
+                 start_date, end_date, premium_packages_json, is_active,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, ?)""",
+                (
+                    event_id,
+                    hotel_id,
+                    "Summer & Sound Festival",
+                    "Live music at the Search Results Hotel.",
+                    "https://example.com/summer-sound.jpg",
+                    "",
+                    (today + timedelta(days=14)).isoformat(),
+                    (today + timedelta(days=15)).isoformat(),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            db.commit()
+        with tempfile.TemporaryDirectory() as build_directory:
+            build_path = Path(build_directory)
+            (build_path / "index.html").write_text(
+                '<!doctype html><html><head><meta name="description" '
+                'content="NaijaRooms"><title>NaijaRooms</title></head>'
+                '<body><script src="flutter_bootstrap.js" async></script>'
+                '</body></html>',
+                encoding="utf-8",
+            )
+            with patch.object(
+                self.app_module,
+                "FLUTTER_WEB_BUILD_DIRECTORY",
+                build_path,
+            ):
+                guest = self.app_module.app.test_client()
+                event_path = f"/events/{hotel['slug']}/{event_id}"
+                response = guest.get(event_path)
+                self.assertEqual(response.status_code, 200)
+                document = response.get_data(as_text=True)
+                self.assertIn(
+                    "<title>Summer &amp; Sound Festival at Search Results Hotel",
+                    document,
+                )
+                self.assertIn('name="description"', document)
+                self.assertIn(
+                    f'<link rel="canonical" href="http://localhost{event_path}">',
+                    document,
+                )
+                self.assertIn('property="og:title"', document)
+                self.assertIn('type="application/ld+json"', document)
+                self.assertIn('"@type": "Event"', document)
+                self.assertIn("flutter_bootstrap.js", document)
+
+                sitemap = guest.get("/sitemap.xml")
+                self.assertEqual(sitemap.status_code, 200)
+                self.assertIn(event_path.encode(), sitemap.data)
+                robots = guest.get("/robots.txt")
+                self.assertIn(b"Sitemap: http://localhost/sitemap.xml", robots.data)
+
     def test_event_partner_fee_requires_controller_selection(self):
         package_form = {
             "package_count": "1",
@@ -2233,6 +2306,11 @@ class MultiHotelFlowTests(unittest.TestCase):
             rf'<details[^>]*id="hotel-event-{event_id}"[^>]*open',
         )
         self.assertIn(b'value="42000"', event_dashboard.data)
+        self.assertIn(b"Public event page", event_dashboard.data)
+        self.assertIn(
+            f"/events/{hotel_slug}/{event_id}".encode(),
+            event_dashboard.data,
+        )
         self.assertIn(b"Premium Festival hotel and event link", event_dashboard.data)
         self.assertIn(b"Include guaranteed partner fee", event_dashboard.data)
         self.assertIn(

@@ -17,7 +17,7 @@ import sqlite3
 import smtplib
 import ssl
 import time
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, urlencode, urljoin, urlparse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 from uuid import UUID, uuid4
@@ -5858,6 +5858,159 @@ def public_booking_api_hotel_events(hotel_slug):
     })
 
 
+@app.get("/events/<hotel_slug>/<event_id>")
+def public_hotel_event_page(hotel_slug, event_id):
+    hotel = next(
+        (item for item in public_hotels() if item["slug"] == hotel_slug),
+        None,
+    )
+    if not hotel:
+        abort(404)
+    event = next(
+        (
+            item for item in hotel_events(
+                hotel["id"], active_only=True, upcoming_only=True
+            )
+            if str(item["id"]) == event_id
+        ),
+        None,
+    )
+    if not event:
+        abort(404)
+
+    index_path = FLUTTER_WEB_BUILD_DIRECTORY / "index.html"
+    if not index_path.is_file():
+        return "The NaijaRooms app has not been built.", 503
+
+    canonical_url = url_for(
+        "public_hotel_event_page",
+        hotel_slug=hotel_slug,
+        event_id=event_id,
+        _external=True,
+    )
+    page_title = f"{event['title']} at {hotel['name']} | NaijaRooms"
+    description = form_text(event.get("description", "")) or (
+        f"View {event['title']} at {hotel['name']} and explore hotel rooms."
+    )
+    description = description[:300]
+    event_image = event.get("image_url", "")
+    if event_image:
+        event_image = urljoin(request.url_root, event_image)
+    structured_event = {
+        "@context": "https://schema.org",
+        "@type": "Event",
+        "name": event["title"],
+        "description": description,
+        "startDate": event["start_date"],
+        "endDate": event["end_date"],
+        "eventStatus": "https://schema.org/EventScheduled",
+        "url": canonical_url,
+        "location": {
+            "@type": "Place",
+            "name": hotel["name"],
+            "address": {
+                "@type": "PostalAddress",
+                "streetAddress": hotel.get("address", ""),
+                "addressLocality": hotel.get("city", ""),
+                "addressRegion": hotel.get("state", ""),
+                "addressCountry": "NG",
+            },
+        },
+    }
+    if event_image:
+        structured_event["image"] = [event_image]
+    json_ld = json.dumps(
+        structured_event, ensure_ascii=False
+    ).replace("<", "\\u003c")
+
+    document = index_path.read_text(encoding="utf-8")
+    document, title_count = re.subn(
+        r"<title>.*?</title>",
+        lambda _: f"<title>{escape(page_title)}</title>",
+        document,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    document, description_count = re.subn(
+        r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
+        lambda _: (
+            '<meta name="description" '
+            f'content="{escape(description, quote=True)}">'
+        ),
+        document,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if title_count != 1 or description_count != 1:
+        app.logger.error("Flutter index is missing event SEO metadata markers.")
+        return "Event page metadata is unavailable.", 500
+    head_metadata = (
+        f'<link rel="canonical" href="{escape(canonical_url, quote=True)}">'
+        f'<meta property="og:type" content="website">'
+        f'<meta property="og:title" content="{escape(page_title, quote=True)}">'
+        f'<meta property="og:description" content="{escape(description, quote=True)}">'
+        f'<meta property="og:url" content="{escape(canonical_url, quote=True)}">'
+        + (
+            f'<meta property="og:image" content="{escape(event_image, quote=True)}">'
+            if event_image else ""
+        )
+        + '<script type="application/ld+json">'
+        + json_ld
+        + "</script>"
+    )
+    document = re.sub(
+        r"</head>",
+        f"{head_metadata}</head>",
+        document,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    return Response(document, mimetype="text/html")
+
+
+@app.get("/sitemap.xml")
+def public_sitemap():
+    hotels = public_hotels()
+    events_by_hotel = upcoming_hotel_events_by_hotel(
+        [hotel["id"] for hotel in hotels]
+    )
+    sitemap_urls = [
+        f"<url><loc>{escape(url_for('home', _external=True))}</loc></url>"
+    ]
+    for hotel in hotels:
+        for event in events_by_hotel.get(str(hotel["id"]), []):
+            event_url = url_for(
+                "public_hotel_event_page",
+                hotel_slug=hotel["slug"],
+                event_id=event["id"],
+                _external=True,
+            )
+            last_modified = str(event.get("updated_at", ""))[:10]
+            lastmod_xml = (
+                f"<lastmod>{escape(last_modified)}</lastmod>"
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", last_modified)
+                else ""
+            )
+            sitemap_urls.append(
+                f"<url><loc>{escape(event_url)}</loc>{lastmod_xml}</url>"
+            )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + "".join(sitemap_urls)
+        + "</urlset>"
+    )
+    return Response(xml, mimetype="application/xml")
+
+
+@app.get("/robots.txt")
+def public_robots_txt():
+    return Response(
+        f"User-agent: *\nAllow: /\nSitemap: {url_for('public_sitemap', _external=True)}\n",
+        mimetype="text/plain",
+    )
+
+
 @app.get("/api/public/hotels/<hotel_slug>/rooms")
 def public_booking_api_rooms(hotel_slug):
     hotels = public_hotels()
@@ -6618,6 +6771,18 @@ def command_center_events_for_display():
         hotel["events"] = []
         for event in hotel_events(hotel["id"]):
             event["room_rates"] = hotel_event_room_rates(event["id"])
+            if (
+                event["is_active"]
+                and event["end_date"] >= date.today().isoformat()
+            ):
+                event["public_url"] = url_for(
+                    "public_hotel_event_page",
+                    hotel_slug=hotel["slug"],
+                    event_id=event["id"],
+                    _external=True,
+                )
+            else:
+                event["public_url"] = ""
             for package in event["premium_packages"]:
                 package["booking_url"] = url_for(
                     "home",

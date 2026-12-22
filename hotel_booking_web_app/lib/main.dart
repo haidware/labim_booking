@@ -405,8 +405,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       });
       if (!_isApartmentPreview) unawaited(_loadUpcomingEventNames());
       final initialUri = widget.initialUri ?? Uri.base;
-      final requestedHotel = initialUri.queryParameters['hotel'];
-      final requestedEvent = initialUri.queryParameters['event'];
+      final pathSegments = initialUri.pathSegments;
+      final eventPageRoute =
+          pathSegments.length == 3 && pathSegments.first == 'events';
+      final requestedHotel =
+          initialUri.queryParameters['hotel'] ??
+          (eventPageRoute ? pathSegments[1] : null);
+      final requestedEvent =
+          initialUri.queryParameters['event'] ??
+          (eventPageRoute ? pathSegments[2] : null);
       final requestedPackage = initialUri.queryParameters['package'];
       await _loadHotels(hotelSlug: requestedHotel ?? '');
       if (requestedHotel != null && requestedHotel.isNotEmpty) {
@@ -428,11 +435,15 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                 'This event booking link is no longer available.',
               );
             }
-            await _openEventBooking(
-              match.first,
-              selectedEvent,
-              packageId: requestedPackage,
-            );
+            if (eventPageRoute && requestedPackage == null) {
+              await _openHotel(match.first, selectedEvent: selectedEvent);
+            } else {
+              await _openEventBooking(
+                match.first,
+                selectedEvent,
+                packageId: requestedPackage,
+              );
+            }
           } else {
             await _openHotel(match.first);
           }
@@ -2098,6 +2109,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                     loadEvents: () =>
                         _api.loadHotelEvents(hotelSlug: hotel.slug),
                     onOpenEventPage: _openEventPage,
+                    initialEventId: _selectedEvent?.id,
                   ),
                 const SizedBox(height: 22),
                 Row(
@@ -4421,11 +4433,13 @@ class _HotelPromotionCarousel extends StatefulWidget {
     required this.hotel,
     required this.loadEvents,
     required this.onOpenEventPage,
+    this.initialEventId,
   });
 
   final Hotel hotel;
   final Future<List<HotelEvent>> Function() loadEvents;
   final Future<void> Function(HotelEvent event) onOpenEventPage;
+  final String? initialEventId;
 
   @override
   State<_HotelPromotionCarousel> createState() =>
@@ -4436,6 +4450,7 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
   final PageController _pageController = PageController();
   late Future<List<HotelEvent>> _eventsFuture;
   int _currentPage = 0;
+  bool _initialPageApplied = false;
 
   @override
   void initState() {
@@ -4453,6 +4468,7 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
     _pageController.jumpToPage(0);
     setState(() {
       _currentPage = 0;
+      _initialPageApplied = false;
       _eventsFuture = widget.loadEvents();
     });
   }
@@ -4473,6 +4489,21 @@ class _HotelPromotionCarouselState extends State<_HotelPromotionCarousel> {
       future: _eventsFuture,
       builder: (context, snapshot) {
         final events = snapshot.data ?? const <HotelEvent>[];
+        if (snapshot.connectionState == ConnectionState.done &&
+            !_initialPageApplied) {
+          _initialPageApplied = true;
+          final initialEventIndex = events.indexWhere(
+            (event) => event.id == widget.initialEventId,
+          );
+          if (initialEventIndex >= 0) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !_pageController.hasClients) return;
+              final page = initialEventIndex + 1;
+              _pageController.jumpToPage(page);
+              setState(() => _currentPage = page);
+            });
+          }
+        }
         final lastPage = events.isEmpty ? 1 : events.length;
         final currentPage = _currentPage > lastPage ? lastPage : _currentPage;
         return Column(

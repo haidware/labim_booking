@@ -127,16 +127,28 @@
           <button type="button" data-remove-charge>Remove charge</button>
         </div>
       </template>
-      {% if event and event.premium_packages %}
+      {% if event %}
       <div class="event-package-links">
-        <strong>Links for external event pages</strong>
-        <p>Preview the hotel description with the event and package selected, or copy its link into the external event page.</p>
+        <strong>Public event page</strong>
+        {% if event.public_url %}
+        <p>This link opens the hotel profile directly on this event slide and can be shared or indexed by search engines.</p>
+        <label>Event page link
+          <a href="{{ event.public_url }}" target="_blank" rel="noopener noreferrer">Open public event page</a>
+          <input type="url" value="{{ event.public_url }}" readonly>
+        </label>
+        {% else %}
+        <p>Activate this event and set an upcoming end date to publish its public event page.</p>
+        {% endif %}
+        {% if event.premium_packages %}
+        <strong>Links for external event packages</strong>
+        <p>These links open the hotel booking flow with the selected event package.</p>
         {% for package in event.premium_packages %}
         <label>{{ package.name }} hotel and event link
           <a href="{{ package.booking_url }}" target="_blank" rel="noopener noreferrer">Open hotel description with this event and package</a>
           <input type="url" value="{{ package.booking_url }}" readonly>
         </label>
         {% endfor %}
+        {% endif %}
       </div>
       {% endif %}
     </fieldset>
