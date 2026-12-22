@@ -5878,10 +5878,6 @@ def public_hotel_event_page(hotel_slug, event_id):
     if not event:
         abort(404)
 
-    index_path = FLUTTER_WEB_BUILD_DIRECTORY / "index.html"
-    if not index_path.is_file():
-        return "The NaijaRooms app has not been built.", 503
-
     canonical_url = url_for(
         "public_hotel_event_page",
         hotel_slug=hotel_slug,
@@ -5919,10 +5915,24 @@ def public_hotel_event_page(hotel_slug, event_id):
     }
     if event_image:
         structured_event["image"] = [event_image]
-    json_ld = json.dumps(
-        structured_event, ensure_ascii=False
-    ).replace("<", "\\u003c")
+    return render_public_flutter_seo_page(
+        page_title=page_title,
+        description=description,
+        canonical_url=canonical_url,
+        structured_data=structured_event,
+        image_url=event_image,
+    )
 
+
+def render_public_flutter_seo_page(
+    *, page_title, description, canonical_url, structured_data, image_url=""
+):
+    index_path = FLUTTER_WEB_BUILD_DIRECTORY / "index.html"
+    if not index_path.is_file():
+        return "The NaijaRooms app has not been built.", 503
+    json_ld = json.dumps(
+        structured_data, ensure_ascii=False
+    ).replace("<", "\\u003c")
     document = index_path.read_text(encoding="utf-8")
     document, title_count = re.subn(
         r"<title>.*?</title>",
@@ -5942,8 +5952,8 @@ def public_hotel_event_page(hotel_slug, event_id):
         flags=re.IGNORECASE,
     )
     if title_count != 1 or description_count != 1:
-        app.logger.error("Flutter index is missing event SEO metadata markers.")
-        return "Event page metadata is unavailable.", 500
+        app.logger.error("Flutter index is missing public-page SEO markers.")
+        return "Page metadata is unavailable.", 500
     head_metadata = (
         f'<link rel="canonical" href="{escape(canonical_url, quote=True)}">'
         f'<meta property="og:type" content="website">'
@@ -5951,8 +5961,8 @@ def public_hotel_event_page(hotel_slug, event_id):
         f'<meta property="og:description" content="{escape(description, quote=True)}">'
         f'<meta property="og:url" content="{escape(canonical_url, quote=True)}">'
         + (
-            f'<meta property="og:image" content="{escape(event_image, quote=True)}">'
-            if event_image else ""
+            f'<meta property="og:image" content="{escape(image_url, quote=True)}">'
+            if image_url else ""
         )
         + '<script type="application/ld+json">'
         + json_ld
@@ -5968,6 +5978,65 @@ def public_hotel_event_page(hotel_slug, event_id):
     return Response(document, mimetype="text/html")
 
 
+@app.get("/hotels/<hotel_slug>")
+def public_hotel_page(hotel_slug):
+    hotel = next(
+        (item for item in public_hotels() if item["slug"] == hotel_slug),
+        None,
+    )
+    if not hotel:
+        abort(404)
+    upcoming_events = hotel_events(
+        hotel["id"], active_only=True, upcoming_only=True
+    )
+    event_names = [event["title"] for event in upcoming_events if event["title"]]
+    canonical_url = url_for(
+        "public_hotel_page", hotel_slug=hotel_slug, _external=True
+    )
+    description_parts = [
+        form_text(hotel.get("description", ""))
+        or f"Explore available rooms and book a stay at {hotel['name']}.",
+    ]
+    if event_names:
+        description_parts.append(
+            "Upcoming event" + ("s" if len(event_names) > 1 else "")
+            + ": " + ", ".join(event_names[:3]) + "."
+        )
+    description = " ".join(description_parts)[:300]
+    page_title = hotel["name"]
+    if event_names:
+        page_title += f" | Upcoming event: {event_names[0]}"
+    page_title += " | NaijaRooms"
+    image_urls = [
+        urljoin(request.url_root, image_url)
+        for image_url in hotel.get("photo_urls", [])
+        if image_url
+    ]
+    structured_hotel = {
+        "@context": "https://schema.org",
+        "@type": "Hotel",
+        "name": hotel["name"],
+        "description": description,
+        "url": canonical_url,
+        "address": {
+            "@type": "PostalAddress",
+            "streetAddress": hotel.get("address", ""),
+            "addressLocality": hotel.get("city", ""),
+            "addressRegion": hotel.get("state", ""),
+            "addressCountry": "NG",
+        },
+    }
+    if image_urls:
+        structured_hotel["image"] = image_urls
+    return render_public_flutter_seo_page(
+        page_title=page_title,
+        description=description,
+        canonical_url=canonical_url,
+        structured_data=structured_hotel,
+        image_url=image_urls[0] if image_urls else "",
+    )
+
+
 @app.get("/sitemap.xml")
 def public_sitemap():
     hotels = public_hotels()
@@ -5978,6 +6047,15 @@ def public_sitemap():
         f"<url><loc>{escape(url_for('home', _external=True))}</loc></url>"
     ]
     for hotel in hotels:
+        sitemap_urls.append(
+            "<url><loc>"
+            + escape(url_for(
+                "public_hotel_page",
+                hotel_slug=hotel["slug"],
+                _external=True,
+            ))
+            + "</loc></url>"
+        )
         for event in events_by_hotel.get(str(hotel["id"]), []):
             event_url = url_for(
                 "public_hotel_event_page",

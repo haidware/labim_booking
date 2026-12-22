@@ -771,6 +771,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('public hotel permalink opens the hotel profile', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _BookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          initialUri: Uri.parse('https://naijarooms.com/hotels/labim-hotel'),
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Find your room at Labim Hotel and Suite'),
+      findsOneWidget,
+    );
+    expect(find.text('Guest details'), findsNothing);
+    expect(api.lastLoadedEventId, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('hides partner fee when package has no selected partner', (
     tester,
   ) async {

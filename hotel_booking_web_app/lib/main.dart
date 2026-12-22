@@ -408,9 +408,11 @@ class _HotelBookingPageState extends State<HotelBookingPage>
       final pathSegments = initialUri.pathSegments;
       final eventPageRoute =
           pathSegments.length == 3 && pathSegments.first == 'events';
+      final hotelPageRoute =
+          pathSegments.length == 2 && pathSegments.first == 'hotels';
       final requestedHotel =
           initialUri.queryParameters['hotel'] ??
-          (eventPageRoute ? pathSegments[1] : null);
+          (eventPageRoute || hotelPageRoute ? pathSegments[1] : null);
       final requestedEvent =
           initialUri.queryParameters['event'] ??
           (eventPageRoute ? pathSegments[2] : null);

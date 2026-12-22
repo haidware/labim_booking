@@ -2102,9 +2102,26 @@ class MultiHotelFlowTests(unittest.TestCase):
                 self.assertIn('"@type": "Event"', document)
                 self.assertIn("flutter_bootstrap.js", document)
 
+                hotel_path = f"/hotels/{hotel['slug']}"
+                hotel_response = guest.get(hotel_path)
+                self.assertEqual(hotel_response.status_code, 200)
+                hotel_document = hotel_response.get_data(as_text=True)
+                self.assertIn(
+                    "<title>Search Results Hotel | Upcoming event: "
+                    "Summer &amp; Sound Festival | NaijaRooms</title>",
+                    hotel_document,
+                )
+                self.assertIn("Upcoming event: Summer &amp; Sound Festival.", hotel_document)
+                self.assertIn('"@type": "Hotel"', hotel_document)
+                self.assertIn(
+                    f'<link rel="canonical" href="http://localhost{hotel_path}">',
+                    hotel_document,
+                )
+
                 sitemap = guest.get("/sitemap.xml")
                 self.assertEqual(sitemap.status_code, 200)
                 self.assertIn(event_path.encode(), sitemap.data)
+                self.assertIn(hotel_path.encode(), sitemap.data)
                 robots = guest.get("/robots.txt")
                 self.assertIn(b"Sitemap: http://localhost/sitemap.xml", robots.data)
 
