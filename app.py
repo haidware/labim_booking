@@ -5653,12 +5653,22 @@ def public_booking_api_hotels():
     if price_range and price_range_bounds(price_range) is None:
         return jsonify({"error": "Choose a valid room price range."}), 400
     requested_slug = form_text(request.args.get("hotel", ""))
+    requested_event_name = form_text(request.args.get("event_name", ""))
     hotels = public_hotels()
     if requested_slug:
         hotels = [hotel for hotel in hotels if hotel["slug"] == requested_slug]
     upcoming_events = upcoming_hotel_events_by_hotel(
         [hotel["id"] for hotel in hotels]
     )
+    if requested_event_name:
+        normalized_event_name = requested_event_name.casefold()
+        hotels = [
+            hotel for hotel in hotels
+            if any(
+                event["title"].casefold() == normalized_event_name
+                for event in upcoming_events.get(str(hotel["id"]), [])
+            )
+        ]
     rooms_by_hotel = available_online_rooms_for_public_hotels(
         check_in, check_out, hotels
     )
@@ -5710,6 +5720,21 @@ def public_booking_api_hotels():
             "upcoming_event": upcoming_event,
         })
     return jsonify({"hotels": hotel_results})
+
+
+@app.get("/api/public/hotel-event-names")
+def public_booking_api_hotel_event_names():
+    hotels = public_hotels()
+    events_by_hotel = upcoming_hotel_events_by_hotel(
+        [hotel["id"] for hotel in hotels]
+    )
+    event_names = dict.fromkeys(
+        event["title"]
+        for hotel in hotels
+        for event in events_by_hotel.get(str(hotel["id"]), [])
+        if event["title"]
+    )
+    return jsonify({"event_names": list(event_names)})
 
 
 @app.get("/api/public/apartments")

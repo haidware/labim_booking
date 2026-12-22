@@ -51,6 +51,7 @@ class ApartmentPreviewApi extends BookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async {
     final response = await httpClient.get(
       apiUri('/api/public/apartments', {

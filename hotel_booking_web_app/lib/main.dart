@@ -284,7 +284,10 @@ class _HotelBookingPageState extends State<HotelBookingPage>
   late DateTime _checkOut;
   String _stateFilter = '';
   String _priceRange = '';
+  String _eventNameFilter = '';
+  String? _eventNameError;
   List<String> _states = const [];
+  List<String> _upcomingEventNames = const [];
   List<Map<String, String>> _priceRanges = const [];
   List<Hotel> _hotels = const [];
   List<HotelRoom> _rooms = const [];
@@ -400,6 +403,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
             )
             .toList();
       });
+      if (!_isApartmentPreview) unawaited(_loadUpcomingEventNames());
       final initialUri = widget.initialUri ?? Uri.base;
       final requestedHotel = initialUri.queryParameters['hotel'];
       final requestedEvent = initialUri.queryParameters['event'];
@@ -456,7 +460,30 @@ class _HotelBookingPageState extends State<HotelBookingPage>
     }
   }
 
-  Future<void> _loadHotels({String hotelSlug = ''}) async {
+  Future<void> _loadUpcomingEventNames() async {
+    try {
+      final names = await _api.loadUpcomingHotelEventNames();
+      if (mounted) setState(() => _upcomingEventNames = names);
+    } on BookingApiException catch (error) {
+      if (mounted) setState(() => _eventNameError = error.message);
+    } catch (error, stackTrace) {
+      debugPrint(
+        'Could not load upcoming hotel event names: $error\n$stackTrace',
+      );
+      if (mounted) {
+        setState(
+          () => _eventNameError = 'Could not load upcoming event names.',
+        );
+      }
+    }
+  }
+
+  void _applyEventNameFilter(String eventName) {
+    setState(() => _eventNameFilter = eventName);
+    unawaited(_loadHotels(eventName: eventName));
+  }
+
+  Future<void> _loadHotels({String hotelSlug = '', String? eventName}) async {
     setState(() {
       _loadingHotels = true;
       _error = null;
@@ -478,6 +505,7 @@ class _HotelBookingPageState extends State<HotelBookingPage>
         city: _cityController.text.trim(),
         priceRange: _priceRange,
         hotelSlug: hotelSlug,
+        eventName: eventName ?? _eventNameFilter,
       );
       if (mounted) setState(() => _hotels = hotels);
     } on BookingApiException catch (error) {
@@ -1745,6 +1773,77 @@ class _HotelBookingPageState extends State<HotelBookingPage>
                   height: 1.2,
                 ),
               ),
+              if (!_isApartmentPreview) ...[
+                const SizedBox(height: 18),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: Autocomplete<String>(
+                    initialValue: TextEditingValue(text: _eventNameFilter),
+                    displayStringForOption: (eventName) => eventName,
+                    optionsBuilder: (value) {
+                      final query = value.text.trim().toLowerCase();
+                      if (query.isEmpty) return _upcomingEventNames;
+                      return _upcomingEventNames.where(
+                        (eventName) => eventName.toLowerCase().contains(query),
+                      );
+                    },
+                    onSelected: _applyEventNameFilter,
+                    fieldViewBuilder:
+                        (
+                          context,
+                          textController,
+                          focusNode,
+                          onFieldSubmitted,
+                        ) => TextField(
+                          key: const ValueKey('homepage-event-name-search'),
+                          controller: textController,
+                          focusNode: focusNode,
+                          textInputAction: TextInputAction.search,
+                          onChanged: (value) {
+                            if (_eventNameFilter.isNotEmpty &&
+                                value.trim() != _eventNameFilter) {
+                              _applyEventNameFilter('');
+                            }
+                          },
+                          onSubmitted: (value) {
+                            final query = value.trim().toLowerCase();
+                            String? exactMatch;
+                            for (final eventName in _upcomingEventNames) {
+                              if (eventName.toLowerCase() == query) {
+                                exactMatch = eventName;
+                                break;
+                              }
+                            }
+                            if (exactMatch != null) {
+                              _applyEventNameFilter(exactMatch);
+                            } else {
+                              onFieldSubmitted();
+                            }
+                          },
+                          decoration: InputDecoration(
+                            labelText: 'SEARCH BY EVENT NAME',
+                            hintText: 'Choose a saved upcoming event',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            helperText:
+                                _eventNameError ??
+                                (_upcomingEventNames.isEmpty
+                                    ? 'No upcoming event names are available.'
+                                    : 'Select an event saved by the hotel.'),
+                            suffixIcon: _eventNameFilter.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Clear event search',
+                                    onPressed: () {
+                                      textController.clear();
+                                      _applyEventNameFilter('');
+                                    },
+                                    icon: const Icon(Icons.close_rounded),
+                                  ),
+                          ),
+                        ),
+                  ),
+                ),
+              ],
               if (!_isApartmentPreview) ...[
                 const SizedBox(height: 18),
                 Text(

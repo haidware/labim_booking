@@ -119,7 +119,11 @@ class _EmptyBookingApi extends BookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async => const [];
+
+  @override
+  Future<List<String>> loadUpcomingHotelEventNames() async => ['Test Festival'];
 
   @override
   Future<void> recordListingView({
@@ -144,6 +148,7 @@ class _TenHotelsApi extends _EmptyBookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async => List.generate(
     count,
     (index) => Hotel(
@@ -164,6 +169,7 @@ class _BookingFlowApi extends _EmptyBookingApi {
   String? savedPushToken;
   String? savedPushSubscription;
   String? lastLoadedEventId;
+  String? lastEventNameFilter;
   String? lastLoadedCheckIn;
   String? lastLoadedCheckOut;
   bool bookingApproved = false;
@@ -255,7 +261,11 @@ class _BookingFlowApi extends _EmptyBookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
-  }) async => [hotel];
+    String eventName = '',
+  }) async {
+    lastEventNameFilter = eventName;
+    return [hotel];
+  }
 
   @override
   Future<List<HotelRoom>> loadRooms({
@@ -470,6 +480,7 @@ class _ApartmentFlowApi extends _EmptyBookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async => [apartment];
 
   @override
@@ -503,6 +514,7 @@ class _ManyRoomsBookingApi extends _EmptyBookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async => [hotel];
 
   @override
@@ -904,6 +916,7 @@ void main() {
       client: MockClient((request) async {
         expect(request.url.path, '/api/public/hotels');
         expect(request.url.queryParameters['hotel'], 'test-hotel');
+        expect(request.url.queryParameters['event_name'], 'Test Festival');
         return http.Response(
           jsonEncode({
             'hotels': [
@@ -929,10 +942,28 @@ void main() {
       checkIn: '2026-10-22',
       checkOut: '2026-10-23',
       hotelSlug: 'test-hotel',
+      eventName: 'Test Festival',
     );
 
     expect(hotels.single.slug, 'test-hotel');
     expect(hotels.single.availableRoomCount, 0);
+  });
+
+  test('hotel API loads saved upcoming event names', () async {
+    final api = BookingApi(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/public/hotel-event-names');
+        return http.Response(
+          jsonEncode({
+            'event_names': ['Test Festival'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(api.dispose);
+
+    expect(await api.loadUpcomingHotelEventNames(), ['Test Festival']);
   });
 
   test(
@@ -1370,6 +1401,42 @@ void main() {
     expect(find.text('Apartment'), findsOneWidget);
     expect(find.text('Homes'), findsOneWidget);
     expect(find.text('Land/Properties'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('homepage event search filters by saved event name', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _BookingFlowApi();
+    await tester.pumpWidget(
+      HotelBookingApp(
+        bookingPage: HotelBookingPage(
+          api: api,
+          installPromptDismissed: () => true,
+          installPromptPlatform: () => 'android',
+          isRunningAsInstalledApp: () => true,
+          notificationPermissionState: () => 'unsupported',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final eventSearch = find.byKey(
+      const ValueKey('homepage-event-name-search'),
+    );
+    await tester.ensureVisible(eventSearch);
+    await tester.tap(eventSearch);
+    await tester.enterText(eventSearch, 'Test Festival');
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    expect(api.lastEventNameFilter, 'Test Festival');
     expect(tester.takeException(), isNull);
   });
 

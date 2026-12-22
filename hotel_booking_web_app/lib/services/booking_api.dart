@@ -365,6 +365,7 @@ class BookingApi {
     String city = '',
     String priceRange = '',
     String hotelSlug = '',
+    String eventName = '',
   }) async {
     final result = await _get('/api/public/hotels', {
       'check_in': checkIn,
@@ -373,10 +374,18 @@ class BookingApi {
       if (city.isNotEmpty) 'city': city,
       if (priceRange.isNotEmpty) 'price_range': priceRange,
       if (hotelSlug.isNotEmpty) 'hotel': hotelSlug,
+      if (eventName.isNotEmpty) 'event_name': eventName,
     });
     return (result['hotels'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(Hotel.fromJson)
+        .toList();
+  }
+
+  Future<List<String>> loadUpcomingHotelEventNames() async {
+    final result = await _get('/api/public/hotel-event-names');
+    return (result['event_names'] as List<dynamic>? ?? const [])
+        .map((name) => name.toString())
         .toList();
   }
 

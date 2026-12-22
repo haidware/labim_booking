@@ -1319,6 +1319,25 @@ class MultiHotelFlowTests(unittest.TestCase):
             hotel_result["upcoming_event"]["id"],
             f"{hotel_id}-featured-event",
         )
+        event_names_response = guest.get("/api/public/hotel-event-names")
+        self.assertEqual(event_names_response.status_code, 200)
+        self.assertIn(
+            "Featured Hotel Event",
+            event_names_response.get_json()["event_names"],
+        )
+        event_search_response = guest.get(
+            "/api/public/hotels",
+            query_string={
+                "check_in": check_in,
+                "check_out": check_out,
+                "event_name": "featured hotel event",
+            },
+        )
+        self.assertEqual(event_search_response.status_code, 200)
+        self.assertEqual(
+            [hotel["slug"] for hotel in event_search_response.get_json()["hotels"]],
+            [hotel_result["slug"]],
+        )
 
         rooms_response = guest.get(
             f"/api/public/hotels/{hotel_result['slug']}/rooms",
